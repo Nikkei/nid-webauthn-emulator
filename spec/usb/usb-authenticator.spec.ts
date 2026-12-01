@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { randomBytes, verify } from "node:crypto";
 import { test } from "node:test";
-import { CTAP_COMMAND } from "../../src/authenticator/ctap-model";
+import { CTAP_COMMAND, unpackGetAssertionResponse } from "../../src/authenticator/ctap-model";
 import { decodeCbor, encodeCbor } from "../../src/libs/cbor";
 import { UsbAuthenticator } from "../../src/usb/usb-authenticator";
-import { unpackAuthenticatorData } from "../../src/webauthn/webauthn-model";
+import { type AttestedCredentialData, unpackAuthenticatorData } from "../../src/webauthn/webauthn-model";
 
 const rpId = "example.test";
 const hash = randomBytes(32);
@@ -32,6 +32,18 @@ function register(device: UsbAuthenticator, name: string) {
   return data.attestedCredentialData;
 }
 
+function verifyAssertion(bytes: Buffer, expected: AttestedCredentialData, clientDataHash: Buffer) {
+  assert.equal(bytes[0], 0);
+  const assertion = unpackGetAssertionResponse({ status: bytes[0], data: new Uint8Array(bytes.subarray(1)) });
+  assert.deepEqual(assertion.credential?.id, expected.credentialId);
+  const { flags, signCount } = unpackAuthenticatorData(assertion.authData);
+  assert.ok(flags.userPresent && flags.userVerified);
+  assert.equal(signCount, 1);
+  const signedData = Buffer.concat([assertion.authData, clientDataHash]);
+  assert.ok(verify("sha256", signedData, expected.credentialPublicKey.toKeyObject(), assertion.signature));
+  return assertion;
+}
+
 test("USB CTAP responses support discoverable credentials, enumeration and ES256 signature verification", () => {
   const device = new UsbAuthenticator(rpId);
   const first = register(device, "one");
@@ -43,22 +55,25 @@ test("USB CTAP responses support discoverable credentials, enumeration and ES256
   assertions.push(device.command(next, 1));
   assert.equal(device.command(next, 1)[0], 0x30);
   for (const [i, credential] of [second, first].entries()) {
-    assert.equal(assertions[i][0], 0);
-    const fields = decodeCbor<{
-      1: { id: Uint8Array };
-      2: Uint8Array<ArrayBuffer>;
-      3: Uint8Array;
-      4: { id: Uint8Array };
-      5?: number;
-    }>(new Uint8Array(assertions[i].subarray(1)));
-    assert.equal(fields[5], i === 0 ? 2 : undefined);
-    assert.deepEqual(fields[1].id, credential.credentialId);
-    assert.equal(Buffer.from(fields[4].id).toString(), i === 0 ? "two" : "one");
-    assert.equal(unpackAuthenticatorData(fields[2]).signCount, 1);
-    assert.ok(
-      verify("sha256", Buffer.concat([fields[2], hash]), credential.credentialPublicKey.toKeyObject(), fields[3]),
-    );
+    const assertion = verifyAssertion(assertions[i], credential, hash);
+    assert.equal(assertion.numberOfCredentials, i === 0 ? 2 : undefined);
+    assert.ok(assertion.user);
+    assert.deepEqual(assertion.user.id, new TextEncoder().encode(i === 0 ? "two" : "one"));
   }
+});
+
+test("USB signs with the credential selected by the allowList", () => {
+  const device = new UsbAuthenticator(rpId);
+  const first = register(device, "one");
+  register(device, "two");
+  const challengeHash = randomBytes(32);
+  const payload = request(CTAP_COMMAND.authenticatorGetAssertion, {
+    1: rpId,
+    2: challengeHash,
+    3: [{ id: first.credentialId, type: "public-key" }],
+    5: { uv: true },
+  });
+  verifyAssertion(device.command(payload, 1), first, challengeHash);
 });
 
 test("USB exposes CTAP2 capabilities, isolates the RP and rejects unsupported commands", () => {
