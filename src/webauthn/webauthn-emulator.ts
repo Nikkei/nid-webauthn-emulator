@@ -16,6 +16,7 @@ import {
   unpackMakeCredentialResponse,
 } from "../authenticator/ctap-model";
 import EncodeUtils from "../libs/encode-utils";
+import { DEFAULT_REGISTRATION_ALGORITHMS } from "./registration-algorithms";
 import {
   type AttestationObject,
   type AttestedCredentialData,
@@ -376,10 +377,7 @@ export class WebAuthnEmulator {
       user: options.publicKey.user,
       pubKeyCredParams: options.publicKey.pubKeyCredParams.length
         ? options.publicKey.pubKeyCredParams
-        : [
-            { type: "public-key", alg: -7 },
-            { type: "public-key", alg: -257 },
-          ],
+        : DEFAULT_REGISTRATION_ALGORITHMS.map((alg) => ({ type: "public-key", alg })),
       excludeList: options.publicKey.excludeCredentials,
       extensions: requestExtensions,
       options: toFido2CreateOptions(options.publicKey.authenticatorSelection, supportsResidentKey),

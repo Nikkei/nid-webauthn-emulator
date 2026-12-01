@@ -132,6 +132,16 @@ for (const vector of vectors) {
       assert.equal(credential.counter, 0);
     });
 
+    test("uses the WebAuthn registration defaults for an explicitly empty offer", () => {
+      const verify = () =>
+        verifyRegistration({ response: vector.registration, ...expected, supportedAlgorithmIDs: [] });
+      if (vector.algorithm === -8) {
+        assert.throws(verify, failure("ALGORITHM_NOT_ALLOWED"));
+      } else {
+        assert.equal(verify().credential.algorithm, vector.algorithm);
+      }
+    });
+
     test("enforces the algorithms offered by the caller", () => {
       assert.equal(
         verifyRegistration({
@@ -702,7 +712,7 @@ describe("Public verification policy", () => {
         verifyRegistration({
           response: vector.registration,
           ...expected,
-          supportedAlgorithmIDs: [],
+          supportedAlgorithmIDs: [Number.NaN],
         }),
       failure("INVALID_OPTIONS"),
     );
