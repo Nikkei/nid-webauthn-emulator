@@ -289,13 +289,18 @@ export class WebAuthnEmulator {
       crossOrigin: false,
     };
 
+    const userVerification = selectUserVerification(
+      publicKey.userVerification,
+      this.getAuthenticatorInfo().options.uv,
+      "NotAllowedError",
+    );
     const authenticatorResponse = this.handleAuthenticatorCall(() =>
       this.getAssertion(
         {
           rpId: rpId.value,
           clientDataHash: new Uint8Array(createHash("sha256").update(JSON.stringify(clientData)).digest()),
           allowList: publicKey.allowCredentials,
-          options: toFido2RequestOptions(publicKey.userVerification),
+          options: toFido2RequestOptions(userVerification),
         },
         publicKey.extensions?.prf,
       ),
@@ -303,7 +308,7 @@ export class WebAuthnEmulator {
     const responseId = authenticatorResponse.credential?.id;
     if (!responseId) throw new DOMException("Authenticator omitted the credential ID", "DataError");
 
-    const authData = unpackAuthenticatorData(authenticatorResponse.authData);
+    const authData = readVerifiedAuthData(authenticatorResponse.authData, userVerification);
     const rawId = EncodeUtils.bufferSourceToUint8Array(responseId);
 
     const publicKeyCredential: RequestPublicKeyCredential = {
@@ -368,7 +373,10 @@ export class WebAuthnEmulator {
       }
     }
 
-    const supportsResidentKey = this.getAuthenticatorInfo().options.rk === true;
+    const capabilities = this.getAuthenticatorInfo().options;
+    const supportsResidentKey = capabilities.rk === true;
+    const selection = options.publicKey.authenticatorSelection;
+    const userVerification = selectUserVerification(selection?.userVerification, capabilities.uv, "ConstraintError");
     const authenticatorRequest = packMakeCredentialRequest({
       clientDataHash: EncodeUtils.bufferSourceToUint8Array(
         new Uint8Array(createHash("sha256").update(clientDataJSON).digest()),
@@ -380,13 +388,13 @@ export class WebAuthnEmulator {
         : DEFAULT_REGISTRATION_ALGORITHMS.map((alg) => ({ type: "public-key", alg })),
       excludeList: options.publicKey.excludeCredentials,
       extensions: requestExtensions,
-      options: toFido2CreateOptions(options.publicKey.authenticatorSelection, supportsResidentKey),
+      options: toFido2CreateOptions({ ...selection, userVerification }, supportsResidentKey),
     });
     const authenticatorResponse = this.handleAuthenticatorCall(() =>
       unpackMakeCredentialResponse(this.sendCommand(authenticatorRequest)),
     );
 
-    const authData = unpackAuthenticatorData(authenticatorResponse.authData);
+    const authData = readVerifiedAuthData(authenticatorResponse.authData, userVerification);
     const attestedCredentialData = authData.attestedCredentialData as AttestedCredentialData;
 
     const attestationObject: AttestationObject = {
@@ -429,6 +437,25 @@ export class WebAuthnEmulator {
 
     return publicKeyCredential;
   }
+}
+
+function selectUserVerification(
+  requirement: UserVerificationRequirement | undefined,
+  supported: boolean | undefined,
+  unavailableError: "ConstraintError" | "NotAllowedError",
+): UserVerificationRequirement {
+  if (supported) return requirement ?? "preferred";
+  if (requirement === "required")
+    throw new DOMException("Authenticator does not support user verification", unavailableError);
+  return "discouraged";
+}
+
+function readVerifiedAuthData(bytes: Uint8Array<ArrayBuffer>, userVerification: UserVerificationRequirement) {
+  const data = unpackAuthenticatorData(bytes);
+  if (userVerification === "required" && !data.flags.userVerified) {
+    throw new DOMException("Authenticator did not verify the user", "NotAllowedError");
+  }
+  return data;
 }
 
 // A PRF input maps to a CTAP hmac-secret salt as SHA-256("WebAuthn PRF" || 0x00 || input).

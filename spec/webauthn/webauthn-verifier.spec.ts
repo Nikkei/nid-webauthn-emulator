@@ -611,10 +611,7 @@ describe("Public verification policy", () => {
     const server = new WebAuthnTestServer();
     const options = await server.getRegistrationOptions({ id: "user", username: "test" });
     const emulator = new WebAuthnEmulator(
-      new AuthenticatorEmulator({
-        userMakeCredentialInteraction: (user) => ({ user, options: { up: true, uv: false } }),
-        userGetAssertionInteraction: (user) => ({ user, options: { up: true, uv: false } }),
-      }),
+      new AuthenticatorEmulator({ verifications: { userPresent: true, userVerified: false } }),
     );
     const response = emulator.createJSON(server.origin, options);
     const expectations = {

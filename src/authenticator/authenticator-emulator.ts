@@ -199,11 +199,16 @@ export class AuthenticatorEmulator {
     }
   }
 
-  private verificationFlags(interaction: InteractionResponse | undefined): AuthenticatorParameters["verifications"] {
+  private verificationFlags(
+    interaction: InteractionResponse | undefined,
+    requireUv = false,
+  ): AuthenticatorParameters["verifications"] {
     if (!interaction) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED);
+    const userVerified = this.params.verifications.userVerified && interaction.options.uv;
+    if (requireUv && !userVerified) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED);
     return {
       userPresent: this.params.verifications.userPresent && interaction.options.up,
-      userVerified: this.params.verifications.userVerified && interaction.options.uv,
+      userVerified,
     };
   }
 
@@ -382,7 +387,10 @@ export class AuthenticatorEmulator {
     if (!preferred) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM);
 
     // User operation
-    const flags = this.verificationFlags(this.params.userMakeCredentialInteraction(request.user, request.options));
+    const flags = this.verificationFlags(
+      this.params.userMakeCredentialInteraction(request.user, request.options),
+      request.options?.uv,
+    );
 
     // Create credential
     const hmacSecret = request.extensions
@@ -433,7 +441,10 @@ export class AuthenticatorEmulator {
     const credential = credentials[credentials.length - 1];
 
     // User operation
-    const flags = this.verificationFlags(this.params.userGetAssertionInteraction(credential.user, request.options));
+    const flags = this.verificationFlags(
+      this.params.userGetAssertionInteraction(credential.user, request.options),
+      request.options?.uv,
+    );
 
     // Get assertion
     const newSignCount = !repository ? 0 : credential.authenticatorData.signCount + this.params.signCounterIncrement;

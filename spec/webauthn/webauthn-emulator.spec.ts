@@ -6,6 +6,8 @@ import { describe, test } from "node:test";
 import WebAuthnEmulator, {
   AuthenticationEmulatorError,
   AuthenticatorEmulator,
+  type AuthenticatorGetAssertionRequest,
+  type AuthenticatorMakeCredentialRequest,
   type CreatePublicKeyCredential,
   CTAP_COMMAND,
   CTAP_STATUS_CODE,
@@ -331,6 +333,82 @@ describe("WebAuthnEmulator Authentication Passkeys Test", () => {
         }
       }
     }
+  });
+
+  for (const supportsUV of [false, true]) {
+    test(`required UV fails before changing credentials or counters (UV capability=${supportsUV})`, async () => {
+      const repository = new PasskeysCredentialsMemoryRepository();
+      const emulator = new WebAuthnEmulator(
+        new AuthenticatorEmulator({
+          credentialsRepository: repository,
+          verifications: { userPresent: true, userVerified: supportsUV },
+          userMakeCredentialInteraction: () => ({ options: { up: true, uv: false } }),
+          userGetAssertionInteraction: () => ({ options: { up: true, uv: false } }),
+        }),
+      );
+      const server = new WebAuthnTestServer();
+      const registration = await server.getRegistrationOptions(user);
+      const created = emulator.createJSON(server.origin, {
+        ...registration,
+        authenticatorSelection: { userVerification: "discouraged" },
+      });
+      const request = {
+        challenge: registration.challenge,
+        allowCredentials: [{ id: created.id, type: "public-key" as const }],
+      };
+      assert.throws(
+        () =>
+          emulator.createJSON(server.origin, {
+            ...registration,
+            authenticatorSelection: { userVerification: "required" },
+          }),
+        { name: supportsUV ? "NotAllowedError" : "ConstraintError" },
+      );
+      assert.throws(() => emulator.getJSON(server.origin, { ...request, userVerification: "required" }), {
+        name: "NotAllowedError",
+      });
+      const stored = repository.loadCredentials();
+      assert.equal(stored.length, 1);
+      assert.equal(EncodeUtils.encodeBase64Url(stored[0].publicKeyCredentialSource.id), created.id);
+      assert.equal(stored[0].authenticatorData.signCount, 0);
+    });
+  }
+
+  test("checks the UV flag in successful responses from a custom authenticator", async () => {
+    class UnverifiedAuthenticator extends AuthenticatorEmulator {
+      override authenticatorMakeCredential(request: AuthenticatorMakeCredentialRequest) {
+        const response = super.authenticatorMakeCredential(request);
+        response.authData[32] &= ~0x04;
+        return response;
+      }
+
+      override authenticatorGetAssertion(request: AuthenticatorGetAssertionRequest) {
+        const response = super.authenticatorGetAssertion(request);
+        response.authData[32] &= ~0x04;
+        return response;
+      }
+    }
+    const emulator = new WebAuthnEmulator(new UnverifiedAuthenticator());
+    const server = new WebAuthnTestServer();
+    const registration = await server.getRegistrationOptions(user);
+    const created = emulator.createJSON(server.origin, registration);
+    assert.throws(
+      () =>
+        emulator.getJSON(server.origin, {
+          challenge: registration.challenge,
+          userVerification: "required",
+          allowCredentials: [{ type: "public-key", id: created.id }],
+        }),
+      { name: "NotAllowedError", message: "Authenticator did not verify the user" },
+    );
+    assert.throws(
+      () =>
+        emulator.createJSON(server.origin, {
+          ...registration,
+          authenticatorSelection: { userVerification: "required" },
+        }),
+      { name: "NotAllowedError", message: "Authenticator did not verify the user" },
+    );
   });
 
   test("Create and Authenticate Passkeys test _ OK", async () => {
