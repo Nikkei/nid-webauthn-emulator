@@ -203,6 +203,54 @@ const requestCredential = emulator.getJSON(origin, requestOptions);
 await webauthnIO.getAuthenticationVerification(requestCredential);
 ```
 
+## Linux の仮想 USB セキュリティキーで試す
+
+`nid-webauthn-usb <rp-id>` を起動すると、同じ Linux ホスト上の Chrome から仮想 USB セキュリティキーを使えます。VM を使う場合は Chrome も VM 内で起動してください。仮想キーはユーザー操作と本人確認を模擬し、指定した RP（Relying Party）の鍵をメモリに保持します。
+
+### 仮想キーを起動する
+
+Ubuntu 24.04 に Node.js 24 と pnpm を用意し、リポジトリのルートで次を実行します。`/dev/uhid` が見つからない場合は、先に `sudo modprobe uhid` でカーネルモジュールを読み込みます。Ubuntu の `generic` カーネルで `Module uhid not found` と出た場合は、`sudo apt-get install "linux-modules-extra-$(uname -r)"` の後に `sudo modprobe uhid` を再実行します。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+node dist/src/usb/cli.js webauthn.io
+```
+
+この端末は開いたままにします。引数の `webauthn.io` はデモサイトの RP ID です。自分のサイトで試す場合はそのサイトの RP ID を指定します。ローカルのテストページなら、たとえば `localhost` です。
+
+### Chrome で登録・認証する
+
+1. Chrome でデモサイトを開き、新しいテスト用ユーザー名を入力します。[WebAuthn.io](https://webauthn.io/)
+2. **Advanced Settings** で **Attachment** を **Cross-Platform** に、**Discoverable Credential** を **Required** に設定します。
+3. **Register** を押し、Chrome でパスキーの保存先を聞かれたら「セキュリティ キー」を選びます。続いて同じユーザー名で **Authenticate** を押し、ログインできることを確認します。
+
+確認が終わったら端末で `Ctrl+C` を押します。エミュレータを停止すると鍵は破棄されます。
+
+Playwright の headless テストでは `channel: "chromium"` を指定し、ページの WebAuthn API はブラウザ標準のまま使用してください。[Playwright の Chromium headless モード](https://playwright.dev/docs/browsers#chromium-new-headless-mode)
+
+### デバイス権限を確認する
+
+CLI が `/dev/uhid` を開く際に `EACCES` が出たら、実行ユーザーに読み書き権限を付けてから CLI を再実行します。Ubuntu で `setfacl` が見つからない場合は `sudo apt-get install acl` でインストールできます。
+
+```sh
+sudo setfacl -m "u:$(id -un):rw" /dev/uhid
+```
+
+Chrome にキーが表示されない場合は、CLI を起動したまま、別の端末で Chrome と同じユーザーとして次を実行します。仮想キーのデバイス名（例 `/dev/hidraw2`）を表示し、必要な場合だけ権限を付けます。その後、Chrome で登録または認証を再実行してください。
+
+```sh
+for entry in /sys/class/hidraw/hidraw*; do
+  [ -r "$entry/device/uevent" ] || continue
+  grep -Fxq 'HID_NAME=NID WebAuthn Test Authenticator' "$entry/device/uevent" || continue
+  device="/dev/${entry##*/}"
+  printf '%s\n' "$device"
+  if [ ! -r "$device" ] || [ ! -w "$device" ]; then
+    sudo setfacl -m "u:$(id -un):rw" "$device"
+  fi
+done
+```
+
 ## Playwright による自動テスト
 
 このライブラリは Passkeys の E2E テストでの利用を目的としており、特に Playwright での利用を想定しています。Playwright でのテスト用にユーティリティクラス `BrowserInjection` を利用して簡単に、WebAuthn API エミュレータを利用することができます。使い方は下記の通りです。

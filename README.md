@@ -204,6 +204,54 @@ const requestCredential = emulator.getJSON(origin, requestOptions);
 await webauthnIO.getAuthenticationVerification(requestCredential);
 ```
 
+## Test with a virtual USB security key on Linux
+
+The `nid-webauthn-usb <rp-id>` CLI exposes a virtual security key to Chrome on the same Linux host. If you use a VM, run Chrome inside the VM too. The key simulates user presence and verification and stores credentials in memory for one relying party (RP).
+
+### Start the key
+
+On Ubuntu 24.04 with Node.js 24 and pnpm, run the following from the repository root. If `/dev/uhid` is missing, load the kernel module with `sudo modprobe uhid`. If this reports `Module uhid not found` on Ubuntu's `generic` kernel, install the matching modules with `sudo apt-get install "linux-modules-extra-$(uname -r)"` and retry `sudo modprobe uhid`.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+node dist/src/usb/cli.js webauthn.io
+```
+
+Leave this terminal open. The argument `webauthn.io` is the demo site's RP ID. To test your own site, use its RP ID, such as `localhost` for a local test page.
+
+### Register and authenticate in Chrome
+
+1. Open the demo in Chrome and enter a new test username. [WebAuthn.io](https://webauthn.io/)
+2. Under **Advanced Settings**, set **Attachment** to **Cross-Platform** and **Discoverable Credential** to **Required**.
+3. Click **Register** and choose **Security key** if Chrome asks where to save the passkey. Then click **Authenticate** with the same username and confirm that you are signed in.
+
+Press `Ctrl+C` in the terminal when finished. Stopping the emulator discards its keys.
+
+For a headless Playwright test, use `channel: "chromium"` and leave the page's native WebAuthn methods enabled so the browser can use the USB key. [Playwright Chromium headless mode](https://playwright.dev/docs/browsers#chromium-new-headless-mode)
+
+### Device permissions
+
+If the CLI reports `EACCES` opening `/dev/uhid`, give your user read/write access and rerun the CLI. On Ubuntu, install `acl` with `sudo apt-get install acl` if `setfacl` is missing.
+
+```sh
+sudo setfacl -m "u:$(id -un):rw" /dev/uhid
+```
+
+If Chrome cannot find the key, keep the CLI running and run the following in a second terminal as the user running Chrome. It prints the emulator's device path (for example, `/dev/hidraw2`) and grants access if needed. Then retry the browser step.
+
+```sh
+for entry in /sys/class/hidraw/hidraw*; do
+  [ -r "$entry/device/uevent" ] || continue
+  grep -Fxq 'HID_NAME=NID WebAuthn Test Authenticator' "$entry/device/uevent" || continue
+  device="/dev/${entry##*/}"
+  printf '%s\n' "$device"
+  if [ ! -r "$device" ] || [ ! -w "$device" ]; then
+    sudo setfacl -m "u:$(id -un):rw" "$device"
+  fi
+done
+```
+
 ## Automated Testing with Playwright
 
 This library is intended for use in Passkeys E2E testing, particularly with Playwright. For Playwright testing, you can easily use the WebAuthn API emulator with the utility class `BrowserInjection`. Here's how to use it:
