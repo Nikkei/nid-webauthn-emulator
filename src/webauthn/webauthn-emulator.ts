@@ -138,13 +138,20 @@ export class WebAuthnEmulator {
 
   public signalUnknownCredential(options: UnknownCredentialOptions): void {
     const credentialId = Buffer.from(decodeBase64Url(options.credentialId));
-    this.handleAuthenticatorCall(() => {
+    try {
       const match = this.credentialsForRp(options.rpId).find(
         (credential) => credential.credentialID && credentialId.equals(credential.credentialID),
       );
-      if (!match?.credentialID) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS);
-      this.deleteCredentialForRp(options.rpId, match.credentialID);
-    });
+      if (match?.credentialID) this.deleteCredentialForRp(options.rpId, match.credentialID);
+    } catch (error) {
+      if (!(error instanceof AuthenticationEmulatorError)) throw error;
+      if (
+        error.status === CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS ||
+        (error.status === CTAP_STATUS_CODE.CTAP2_ERR_NOT_ALLOWED && this.authenticator.params.stateless)
+      )
+        return;
+      throw this.mapAuthenticatorErrorToDOMException(error);
+    }
   }
 
   /**

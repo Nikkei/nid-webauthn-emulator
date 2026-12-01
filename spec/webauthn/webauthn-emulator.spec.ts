@@ -557,16 +557,13 @@ describe("WebAuthnEmulator signalUnknownCredential Test", () => {
     const credentialsBefore = repository.loadCredentials();
     assert.equal(credentialsBefore.length, 1);
 
-    assert.throws(() => emulator.signalUnknownCredential({ rpId: "other.example", credentialId: credential.id }), {
-      name: "NotAllowedError",
-    });
+    emulator.signalUnknownCredential({ rpId: "other.example", credentialId: credential.id });
     assert.deepEqual(repository.loadCredentials(), credentialsBefore);
 
     // Signal unknown credential
-    emulator.signalUnknownCredential({
-      rpId: TEST_RP_ORIGIN.replace("https://", ""),
-      credentialId: credential.id,
-    });
+    const signal = { rpId: TEST_RP_ORIGIN.replace("https://", ""), credentialId: credential.id };
+    emulator.signalUnknownCredential(signal);
+    emulator.signalUnknownCredential(signal);
 
     // Verify the credential was deleted
     const credentialsAfter = repository.loadCredentials();
@@ -944,41 +941,27 @@ describe("WebAuthnEmulator DOMException mapping coverage", () => {
   });
 });
 
-describe("WebAuthnEmulator credential management error mapping", () => {
-  test("signalUnknownCredential on stateless authenticator → NotAllowedError", () => {
-    const emulator = new WebAuthnEmulator(new AuthenticatorEmulator({ stateless: true }));
-    const call = () =>
-      emulator.signalUnknownCredential({
-        rpId: "example.com",
-        credentialId: EncodeUtils.encodeBase64Url(EncodeUtils.strToUint8Array("nope")),
-      });
-    assert.throws(call, DOMException as unknown as ErrorConstructor);
-    try {
-      call();
-      throw new Error("Expected DOMException");
-    } catch (e: unknown) {
-      assert.ok(e instanceof DOMException);
-      assert.equal((e as DOMException).name, "NotAllowedError");
-    }
-  });
+describe("WebAuthnEmulator unknown credential notifications", () => {
+  const signal = { rpId: "example.com", credentialId: "bWlzc2luZw" };
+  for (const stateless of [false, true]) {
+    test(`ignores absent credentials (stateless=${stateless})`, () => {
+      const emulator = new WebAuthnEmulator(new AuthenticatorEmulator({ stateless }));
+      assert.doesNotThrow(() => emulator.signalUnknownCredential(signal));
+    });
+  }
 
-  test("signalUnknownCredential for non-existent credential → NotAllowedError", async () => {
-    const repository = new PasskeysCredentialsMemoryRepository();
-    const authenticator = new AuthenticatorEmulator({ credentialsRepository: repository });
-    const emulator = new WebAuthnEmulator(authenticator);
-    const call = () =>
-      emulator.signalUnknownCredential({
-        rpId: "example.com",
-        credentialId: EncodeUtils.encodeBase64Url(EncodeUtils.strToUint8Array("missing")),
-      });
-    assert.throws(call, DOMException as unknown as ErrorConstructor);
-    try {
-      call();
-      throw new Error("Expected DOMException");
-    } catch (e: unknown) {
-      assert.ok(e instanceof DOMException);
-      assert.equal((e as DOMException).name, "NotAllowedError");
+  test("ignores a NO_CREDENTIALS response and propagates unexpected errors", () => {
+    class NoCredentialsAuthenticator extends AuthenticatorEmulator {
+      status = CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS;
+      override command(): CTAPAuthenticatorResponse {
+        return { status: this.status };
+      }
     }
+    const authenticator = new NoCredentialsAuthenticator();
+    const emulator = new WebAuthnEmulator(authenticator);
+    assert.doesNotThrow(() => emulator.signalUnknownCredential(signal));
+    authenticator.status = CTAP_STATUS_CODE.CTAP2_ERR_INVALID_CBOR;
+    assert.throws(() => emulator.signalUnknownCredential(signal), { name: "DataError" });
   });
 });
 
