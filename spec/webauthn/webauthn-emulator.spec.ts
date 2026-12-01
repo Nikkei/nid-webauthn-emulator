@@ -435,6 +435,22 @@ describe("WebAuthnEmulator Authentication Passkeys Test", () => {
     } as PublicKeyCredentialRequestOptionsJSON);
   });
 
+  test("stateless registration rejects required resident keys and falls back for preferred keys", async () => {
+    const emulator = new WebAuthnEmulator(new AuthenticatorEmulator({ stateless: true }));
+    const server = new WebAuthnTestServer();
+    const options = await server.getRegistrationOptions(user);
+    const register = (authenticatorSelection: AuthenticatorSelectionCriteria) =>
+      emulator.createJSON(server.origin, { ...options, authenticatorSelection });
+    assert.equal(emulator.getAuthenticatorInfo().options.rk, false);
+    assert.throws(() => register({ residentKey: "required" }), { name: "ConstraintError" });
+    assert.throws(() => register({ requireResidentKey: true }), { name: "ConstraintError" });
+    const created = register({ residentKey: "preferred", requireResidentKey: true });
+    assert.deepEqual(created.clientExtensionResults.credProps, { rk: false });
+    await server.getRegistrationVerification(user, created);
+    const assertion = emulator.getJSON(server.origin, await server.getAuthenticationOptions());
+    await server.getAuthenticationVerification(assertion);
+  });
+
   test("Stateless Authenticator Test _ OK", async () => {
     const authenticator = new AuthenticatorEmulator({ stateless: true });
     const [emulator, testServer] = await createCredential(authenticator);

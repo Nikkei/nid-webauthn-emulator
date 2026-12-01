@@ -346,7 +346,7 @@ export class AuthenticatorEmulator {
       extensions: extensions.length > 0 ? extensions : undefined,
       aaguid: this.params.aaguid,
       options: {
-        rk: true,
+        rk: Boolean(this.params.credentialsRepository),
         uv: this.params.verifications.userVerified,
         up: this.params.verifications.userPresent,
       },
@@ -360,6 +360,10 @@ export class AuthenticatorEmulator {
   public authenticatorMakeCredential(request: AuthenticatorMakeCredentialRequest): AuthenticatorMakeCredentialResponse {
     const rpId = new RpId(request.rp.id);
     const repository = this.params.credentialsRepository;
+
+    if (request.options?.rk && !repository) {
+      throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_OPTION);
+    }
 
     // Exclude list
     if (request.excludeList && request.excludeList.length > 0 && repository) {

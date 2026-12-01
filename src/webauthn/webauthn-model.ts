@@ -235,7 +235,10 @@ export function parsePublicKeyCredentialSourceFromJSON(json: PublicKeyCredential
 }
 
 /** @see https://www.w3.org/TR/webauthn-3/#CreateCred-async-loop */
-export function toFido2CreateOptions(criteria?: AuthenticatorSelectionCriteria): AuthenticatorOptions {
+export function toFido2CreateOptions(
+  criteria?: AuthenticatorSelectionCriteria,
+  supportsResidentKey = true,
+): AuthenticatorOptions {
   let requireResidentKey = false;
   let userVerification = false;
 
@@ -244,7 +247,7 @@ export function toFido2CreateOptions(criteria?: AuthenticatorSelectionCriteria):
       if (criteria.residentKey === "required") {
         requireResidentKey = true;
       } else if (criteria.residentKey === "preferred") {
-        requireResidentKey = true;
+        requireResidentKey = supportsResidentKey;
       } else if (criteria.residentKey === "discouraged") {
         requireResidentKey = false;
       }

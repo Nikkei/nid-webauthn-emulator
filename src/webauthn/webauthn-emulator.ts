@@ -64,6 +64,9 @@ export class WebAuthnEmulator {
       case CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM:
         name = "NotSupportedError";
         break;
+      case CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_OPTION:
+        name = "ConstraintError";
+        break;
       case CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED:
       case CTAP_STATUS_CODE.CTAP2_ERR_NOT_ALLOWED:
       case CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS:
@@ -377,6 +380,7 @@ export class WebAuthnEmulator {
       }
     }
 
+    const supportsResidentKey = this.getAuthenticatorInfo().options.rk === true;
     const authenticatorRequest = packMakeCredentialRequest({
       clientDataHash: EncodeUtils.bufferSourceToUint8Array(
         new Uint8Array(createHash("sha256").update(clientDataJSON).digest()),
@@ -391,7 +395,7 @@ export class WebAuthnEmulator {
           ],
       excludeList: options.publicKey.excludeCredentials,
       extensions: requestExtensions,
-      options: toFido2CreateOptions(options.publicKey.authenticatorSelection),
+      options: toFido2CreateOptions(options.publicKey.authenticatorSelection, supportsResidentKey),
     });
     const authenticatorResponse = this.handleAuthenticatorCall(() =>
       unpackMakeCredentialResponse(this.authenticator.command(authenticatorRequest)),
@@ -423,7 +427,7 @@ export class WebAuthnEmulator {
       response,
       authenticatorAttachment: null,
       getClientExtensionResults: () => {
-        const results: AuthenticationExtensionsClientOutputs = { credProps: { rk: true } };
+        const results: AuthenticationExtensionsClientOutputs = { credProps: { rk: supportsResidentKey } };
         if (prf) {
           const extensions = authData.extensions as { "hmac-secret"?: Uint8Array<ArrayBuffer> | boolean } | undefined;
           const hmacOutput = extensions?.["hmac-secret"];
