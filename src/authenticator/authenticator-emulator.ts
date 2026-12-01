@@ -198,6 +198,14 @@ export class AuthenticatorEmulator {
     }
   }
 
+  private verificationFlags(interaction: InteractionResponse | undefined): AuthenticatorParameters["verifications"] {
+    if (!interaction) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED);
+    return {
+      userPresent: this.params.verifications.userPresent && interaction.options.up,
+      userVerified: this.params.verifications.userVerified && interaction.options.uv,
+    };
+  }
+
   // Store the current enumeration state
   private enumerationState: {
     rpId: string;
@@ -367,8 +375,7 @@ export class AuthenticatorEmulator {
     if (!alg) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM);
 
     // User operation
-    const interactionResponse = this.params.userMakeCredentialInteraction(request.user, request.options);
-    if (!interactionResponse) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED);
+    const flags = this.verificationFlags(this.params.userMakeCredentialInteraction(request.user, request.options));
 
     // Create credential
     const hmacSecret = request.extensions
@@ -380,7 +387,7 @@ export class AuthenticatorEmulator {
       rpId,
       alg,
       this.params.transports,
-      interactionResponse,
+      flags,
       this.params,
       request.user,
       repository ? undefined : AuthenticatorEmulator.ENCRYPT_KEY,
@@ -419,8 +426,7 @@ export class AuthenticatorEmulator {
     const credential = credentials[credentials.length - 1];
 
     // User operation
-    const interactionResponse = this.params.userGetAssertionInteraction(credential.user, request.options);
-    if (!interactionResponse) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED);
+    const flags = this.verificationFlags(this.params.userGetAssertionInteraction(credential.user, request.options));
 
     // Get assertion
     const newSignCount = !repository ? 0 : credential.authenticatorData.signCount + this.params.signCounterIncrement;
@@ -437,7 +443,7 @@ export class AuthenticatorEmulator {
       request.clientDataHash,
       newSignCount,
       credential.publicKeyCredentialSource,
-      interactionResponse,
+      flags,
       credential.authenticatorData.flags,
       extensions,
     );
@@ -552,15 +558,14 @@ function getAssertion(
   clientDataHash: Uint8Array<ArrayBuffer>,
   newSignCounter: number,
   credential: PublicKeyCredentialSource,
-  interactionResponse: InteractionResponse,
+  verificationFlags: AuthenticatorParameters["verifications"],
   backupFlags: BackupFlags,
   extensions: object | undefined,
 ): { authData: Uint8Array<ArrayBuffer>; signature: Uint8Array<ArrayBuffer> } {
   const authenticatorData = {
     rpIdHash,
     flags: {
-      userPresent: interactionResponse.options.up,
-      userVerified: interactionResponse.options.uv,
+      ...verificationFlags,
       ...getBackupFlags(backupFlags),
       attestedCredentialData: false,
       extensionData: Boolean(extensions),
@@ -638,7 +643,7 @@ function makeCredential(
   rpId: RpId,
   alg: keyof typeof COSEAlgorithmIdentifier,
   transports: AuthenticatorTransport[],
-  interactionResponse: InteractionResponse,
+  verificationFlags: AuthenticatorParameters["verifications"],
   backupFlags: BackupFlags,
   user: PublicKeyCredentialUserEntity | undefined,
   statelessKey: Uint8Array<ArrayBuffer> | undefined,
@@ -681,8 +686,7 @@ function makeCredential(
     rpIdHash: rpId.hash,
     flags: {
       ...backup,
-      userPresent: interactionResponse.options.up,
-      userVerified: interactionResponse.options.uv,
+      ...verificationFlags,
       attestedCredentialData: true,
       extensionData: Boolean(extensions),
     },

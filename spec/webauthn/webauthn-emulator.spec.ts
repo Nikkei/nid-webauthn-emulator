@@ -277,6 +277,28 @@ describe("WebAuthnEmulator Authentication Passkeys Test", () => {
     return [emulator, testServer1];
   };
 
+  test("registration and authentication report the configured UP and UV flags", async () => {
+    const server = new WebAuthnTestServer();
+    const registration = await server.getRegistrationOptions(user);
+    for (const userPresent of [true, false]) {
+      for (const userVerified of [true, false]) {
+        const emulator = new WebAuthnEmulator(
+          new AuthenticatorEmulator({ verifications: { userPresent, userVerified } }),
+        );
+        const created = emulator.createJSON(server.origin, registration);
+        const assertion = emulator.getJSON(server.origin, {
+          challenge: registration.challenge,
+          allowCredentials: [{ type: "public-key", id: created.id }],
+        });
+        for (const response of [created, assertion]) {
+          const { flags } = unpackAuthenticatorData(EncodeUtils.decodeBase64Url(response.response.authenticatorData));
+          assert.equal(flags.userPresent, userPresent);
+          assert.equal(flags.userVerified, userVerified);
+        }
+      }
+    }
+  });
+
   test("Create and Authenticate Passkeys test _ OK", async () => {
     const [emulator, testServer] = await createCredential();
     const options = await testServer.getAuthenticationOptions();
