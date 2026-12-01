@@ -1243,6 +1243,41 @@ describe("WebAuthnEmulator PRF extension", () => {
     assert.equal(get({ evalByCredential: { [otherId]: specific } }).getClientExtensionResults().prf, undefined);
   });
 
+  test("PRF candidate selection retries only a returned no-credentials status", () => {
+    class StatusAuthenticator extends AuthenticatorEmulator {
+      assertionCount = 0;
+      firstStatus = CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS;
+
+      override command(request: CTAPAuthenticatorRequest): CTAPAuthenticatorResponse {
+        if (request.command === CTAP_COMMAND.authenticatorGetAssertion && ++this.assertionCount === 1) {
+          return { status: this.firstStatus };
+        }
+        return super.command(request);
+      }
+    }
+
+    const authenticator = new StatusAuthenticator({ hmacSecret: "hmac-secret-mc" });
+    const emulator = new WebAuthnEmulator(authenticator);
+    const values = { first: inputA };
+    const created = createCredential(emulator, { prf: { eval: values } });
+    const get = () =>
+      emulator.get(rpOrigin, {
+        publicKey: {
+          rpId,
+          challenge,
+          allowCredentials: [Uint8Array.of(42), created.rawId].map((id) => ({ type: "public-key", id })),
+          extensions: { prf: { evalByCredential: { [created.id]: values } } },
+        },
+      });
+    assert.deepEqual(prfResults(get()), prfResults(created));
+    assert.equal(authenticator.assertionCount, 2);
+
+    authenticator.assertionCount = 0;
+    authenticator.firstStatus = CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED;
+    assert.throws(get, { name: "NotAllowedError" });
+    assert.equal(authenticator.assertionCount, 1);
+  });
+
   test("evalByCredential without allowCredentials throws NotSupportedError", () => {
     const emulator = prfEmulator("hmac-secret");
     assert.throws(

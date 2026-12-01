@@ -6,6 +6,7 @@ import {
   CREDENTIAL_MANAGEMENT_SUBCOMMAND,
   CTAP_COMMAND,
   CTAP_STATUS_CODE,
+  type CTAPAuthenticatorRequest,
   packCredentialManagementRequest,
   packGetAssertionRequest,
   packMakeCredentialRequest,
@@ -55,6 +56,12 @@ export class WebAuthnEmulatorError extends Error {}
  */
 export class WebAuthnEmulator {
   constructor(public authenticator: AuthenticatorEmulator = new AuthenticatorEmulator()) {}
+
+  private sendCommand(request: CTAPAuthenticatorRequest) {
+    const response = this.authenticator.command(request);
+    if (response.status !== CTAP_STATUS_CODE.CTAP2_OK) throw new AuthenticationEmulatorError(response.status);
+    return response;
+  }
 
   private mapAuthenticatorErrorToDOMException(error: AuthenticationEmulatorError): DOMException {
     let name: string;
@@ -117,7 +124,7 @@ export class WebAuthnEmulator {
 
   public getAuthenticatorInfo(): AuthenticatorInfo {
     const authenticatorInfo = this.handleAuthenticatorCall(() =>
-      unpackGetInfoResponse(this.authenticator.command({ command: CTAP_COMMAND.authenticatorGetInfo })),
+      unpackGetInfoResponse(this.sendCommand({ command: CTAP_COMMAND.authenticatorGetInfo })),
     );
     return {
       version: authenticatorInfo.versions.join(", "),
@@ -132,7 +139,7 @@ export class WebAuthnEmulator {
   public signalUnknownCredential(options: UnknownCredentialOptions): void {
     const credentialId = decodeBase64Url(options.credentialId);
     this.handleAuthenticatorCall(() =>
-      this.authenticator.command(
+      this.sendCommand(
         packCredentialManagementRequest({
           subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
           subCommandParams: {
@@ -155,7 +162,7 @@ export class WebAuthnEmulator {
     // Start enumerating credentials for the specified RP
     const beginResponse = this.handleAuthenticatorCall(() =>
       unpackCredentialManagementResponse(
-        this.authenticator.command(
+        this.sendCommand(
           packCredentialManagementRequest({
             subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.enumerateCredentialsBegin,
             subCommandParams: {
@@ -187,7 +194,7 @@ export class WebAuthnEmulator {
       // Get next credential and unpack the response
       const credResponse = this.handleAuthenticatorCall(() =>
         unpackCredentialManagementResponse(
-          this.authenticator.command(
+          this.sendCommand(
             packCredentialManagementRequest({
               subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.enumerateCredentialsGetNextCredential,
             }),
@@ -206,7 +213,7 @@ export class WebAuthnEmulator {
         if (!acceptedCredentialIds.has(credentialId)) {
           // Delete the credential directly
           this.handleAuthenticatorCall(() =>
-            this.authenticator.command(
+            this.sendCommand(
               packCredentialManagementRequest({
                 subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
                 subCommandParams: {
@@ -237,7 +244,7 @@ export class WebAuthnEmulator {
 
     // Update user information using the credential management API
     this.handleAuthenticatorCall(() =>
-      this.authenticator.command(
+      this.sendCommand(
         packCredentialManagementRequest({
           subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.updateUserInformation,
           subCommandParams: {
@@ -256,7 +263,7 @@ export class WebAuthnEmulator {
     ) => {
       const extensions = values ? { "hmac-secret": prfValuesToSalts(values) } : {};
       const command = packGetAssertionRequest({ ...request, allowList, extensions });
-      const response = unpackGetAssertionResponse(this.authenticator.command(command));
+      const response = unpackGetAssertionResponse(this.sendCommand(command));
       return { ...response, credential: response.credential ?? (allowList?.length === 1 ? allowList[0] : undefined) };
     };
     const byCredential = prf?.evalByCredential;
@@ -401,7 +408,7 @@ export class WebAuthnEmulator {
       options: toFido2CreateOptions(options.publicKey.authenticatorSelection, supportsResidentKey),
     });
     const authenticatorResponse = this.handleAuthenticatorCall(() =>
-      unpackMakeCredentialResponse(this.authenticator.command(authenticatorRequest)),
+      unpackMakeCredentialResponse(this.sendCommand(authenticatorRequest)),
     );
 
     const authData = unpackAuthenticatorData(authenticatorResponse.authData);
