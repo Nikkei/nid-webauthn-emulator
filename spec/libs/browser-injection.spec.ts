@@ -57,6 +57,47 @@ describe("Browser Injection Test", () => {
     assert.equal(capabilities.signalCurrentUserDetails, true);
   });
 
+  test("all signal bridges validate the current calling origin before dispatch", async () => {
+    const forwarded: string[] = [];
+    const record = async ({ rpId }: { rpId: string }) => {
+      forwarded.push(rpId);
+    };
+    const window = {
+      origin: "https://login.example.com:8443",
+      navigator: { credentials: {} },
+      [BrowserInjection.WebAuthnEmulatorSignalUnknownCredential]: record,
+      [BrowserInjection.WebAuthnEmulatorSignalAllAcceptedCredentials]: record,
+      [BrowserInjection.WebAuthnEmulatorSignalCurrentUserDetails]: record,
+    };
+    const PublicKeyCredential = {} as typeof globalThis.PublicKeyCredential;
+    // biome-ignore lint/security/noGlobalEval: Exercise the injected browser script.
+    eval(HookWebAuthnApis);
+    const send = [
+      (rpId: string) => PublicKeyCredential.signalUnknownCredential({ rpId, credentialId: "AQ" }),
+      (rpId: string) =>
+        PublicKeyCredential.signalAllAcceptedCredentials({ rpId, userId: "AQ", allAcceptedCredentialIds: [] }),
+      (rpId: string) =>
+        PublicKeyCredential.signalCurrentUserDetails({ rpId, userId: "AQ", name: "u", displayName: "U" }),
+    ];
+    for (const signal of send) {
+      await signal("example.com");
+      await signal("login.example.com");
+      for (const invalid of ["other.example", "in.example.com", "com", "https://example.com", ""]) {
+        await assert.rejects(signal(invalid), { name: "SecurityError" });
+      }
+    }
+    window.origin = "null";
+    await assert.rejects(send[0]("example.com"), { name: "SecurityError" });
+    assert.deepEqual(forwarded, [
+      "example.com",
+      "login.example.com",
+      "example.com",
+      "login.example.com",
+      "example.com",
+      "login.example.com",
+    ]);
+  });
+
   // The hooked create/get run in-page, so every helper they reach must be exported.
   test("hooked create and get round-trip prf through the emulator", async () => {
     const origin = "https://test-rp.org";

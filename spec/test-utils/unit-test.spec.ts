@@ -47,6 +47,21 @@ describe("createPasskeysEmulator", () => {
     assert.equal(first.instance.authenticator.params.credentialsRepository?.loadCredentials().length, 1);
     assert.deepEqual(second.instance.authenticator.params.credentialsRepository?.loadCredentials(), []);
   });
+  test("signal methods enforce the configured origin before changing credentials", async () => {
+    const { methods, addPasskey, instance } = createPasskeysEmulator({
+      origin: "https://login.example.com",
+      rpId: "example.com",
+    });
+    const created = addPasskey("user");
+    const signals = methods.publicKeyCredentials;
+    await assert.rejects(signals.signalUnknownCredential({ rpId: "other.example", credentialId: created.id }), {
+      name: "SecurityError",
+    });
+    assert.equal(instance.authenticator.params.credentialsRepository?.loadCredentials().length, 1);
+    await signals.signalUnknownCredential({ rpId: "example.com", credentialId: created.id });
+    assert.equal(instance.authenticator.params.credentialsRepository?.loadCredentials().length, 0);
+  });
+
   test("exposes default passkeys-like interfaces", async () => {
     const emulator = createPasskeysEmulator();
 

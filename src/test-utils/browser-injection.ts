@@ -1,3 +1,4 @@
+import { validateSignalRpId } from "../webauthn/signal-validation";
 import * as Model from "../webauthn/webauthn-model-json";
 
 export const WebAuthnEmulatorGet = "webAuthnEmulatorGet";
@@ -13,6 +14,7 @@ const webAuthnModelExports = Object.values(Model)
 export const HookWebAuthnApis = `
 (function () {
   ${webAuthnModelExports}
+  ${validateSignalRpId.toString()}
 
   window.navigator.credentials.create = async (options) => {
     if (!options.publicKey) return undefined;
@@ -42,18 +44,24 @@ export const HookWebAuthnApis = `
   });
   
   PublicKeyCredential.signalUnknownCredential = async (options) => {
-    if (!options || !options.rpId || !options.credentialId) return;
-    await window.${WebAuthnEmulatorSignalUnknownCredential}(options);
+    if (!options || !options.credentialId) return;
+    const { rpId, credentialId } = options;
+    validateSignalRpId(window.origin, rpId);
+    await window.${WebAuthnEmulatorSignalUnknownCredential}({ rpId, credentialId });
   }
 
   PublicKeyCredential.signalAllAcceptedCredentials = async (options) => {
-    if (!options || !options.rpId || !options.userId || !options.allAcceptedCredentialIds) return;
-    await window.${WebAuthnEmulatorSignalAllAcceptedCredentials}(options);
+    if (!options || !options.userId || !options.allAcceptedCredentialIds) return;
+    const { rpId, userId, allAcceptedCredentialIds } = options;
+    validateSignalRpId(window.origin, rpId);
+    await window.${WebAuthnEmulatorSignalAllAcceptedCredentials}({ rpId, userId, allAcceptedCredentialIds });
   }
 
   PublicKeyCredential.signalCurrentUserDetails = async (options) => {
-    if (!options || !options.rpId || !options.userId) return;
-    await window.${WebAuthnEmulatorSignalCurrentUserDetails}(options);
+    if (!options || !options.userId) return;
+    const { rpId, userId, name, displayName } = options;
+    validateSignalRpId(window.origin, rpId);
+    await window.${WebAuthnEmulatorSignalCurrentUserDetails}({ rpId, userId, name, displayName });
   }
 })();
 `;
