@@ -1,4 +1,12 @@
-import { createCipheriv, createHmac, createPrivateKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  createPrivateKey,
+  generateKeyPairSync,
+  randomBytes,
+  sign,
+} from "node:crypto";
 import EncodeUtils from "../libs/encode-utils";
 import { PasskeysCredentialsMemoryRepository } from "../repository/credentials-memory-repository";
 import type {
@@ -61,6 +69,8 @@ type HmacSecretResult = { credRandom: Uint8Array<ArrayBuffer>; extension: HmacSe
 
 const HMAC_SECRET_SALT_LENGTH = 32;
 const CRED_RANDOM_LENGTH = 32;
+const GCM_IV_LENGTH = 12;
+const GCM_TAG_LENGTH = 16;
 
 export type AuthenticatorParameters = {
   readonly aaguid: Uint8Array<ArrayBuffer>;
@@ -461,14 +471,17 @@ function getCredentialsStateless(
   allowCredentials: PublicKeyCredentialDescriptor[],
   key: Uint8Array<ArrayBuffer>,
 ): PasskeyCredential[] {
-  return allowCredentials.map((descriptor) => {
+  const rpIdHash = rpId.hash;
+  return allowCredentials.flatMap((descriptor) => {
     const id = EncodeUtils.bufferSourceToUint8Array(descriptor.id);
+    const payload = unwrapStatelessCredential(key, id, rpIdHash);
+    if (!payload) return [];
     const { privateKey, credRandom, backupEligibility, backupState } = EncodeUtils.decodeCbor<{
       privateKey: Uint8Array<ArrayBuffer>;
       credRandom?: Uint8Array<ArrayBuffer>;
       backupEligibility?: boolean;
       backupState?: boolean;
-    }>(decryptBytes(key, id));
+    }>(payload);
     const publicKeyCredentialSource: PublicKeyCredentialSource = {
       type: "public-key",
       id,
@@ -477,7 +490,7 @@ function getCredentialsStateless(
       credRandom,
     };
     const authData: AuthenticatorData = {
-      rpIdHash: rpId.hash,
+      rpIdHash,
       flags: {
         ...getBackupFlags({ backupEligibility, backupState }),
         userPresent: true,
@@ -643,9 +656,10 @@ function makeCredential(
   const keyPair = generatekeyPair(alg);
   const privateKey = new Uint8Array(keyPair.privateKey.export({ format: "der", type: "pkcs8" }));
   const credentialId = statelessKey
-    ? encryptBytes(
+    ? wrapStatelessCredential(
         statelessKey,
         EncodeUtils.encodeCbor({ privateKey, ...backup, ...(credRandom ? { credRandom } : {}) }),
+        rpId.hash,
       )
     : new Uint8Array(randomBytes(32));
 
@@ -689,16 +703,32 @@ function makeCredential(
   };
 }
 
-function encryptBytes(key: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  const iv = randomBytes(16);
-  const cipher = createCipheriv("aes-256-ctr", key, iv);
-  const encrypted = cipher.update(data);
-  return Buffer.concat([iv, encrypted, cipher.final()]);
+function wrapStatelessCredential(
+  key: Uint8Array<ArrayBuffer>,
+  payload: Uint8Array<ArrayBuffer>,
+  rpIdHash: Uint8Array<ArrayBuffer>,
+): Uint8Array<ArrayBuffer> {
+  const iv = randomBytes(GCM_IV_LENGTH);
+  const cipher = createCipheriv("aes-256-gcm", key, iv, { authTagLength: GCM_TAG_LENGTH });
+  cipher.setAAD(rpIdHash);
+  return Buffer.concat([iv, cipher.update(payload), cipher.final(), cipher.getAuthTag()]);
 }
 
-function decryptBytes(key: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  const iv = data.slice(0, 16);
-  const encrypted = data.slice(16);
-  const cipher = createCipheriv("aes-256-ctr", key, iv);
-  return Buffer.concat([cipher.update(encrypted), cipher.final()]);
+function unwrapStatelessCredential(
+  key: Uint8Array<ArrayBuffer>,
+  id: Uint8Array<ArrayBuffer>,
+  rpIdHash: Uint8Array<ArrayBuffer>,
+): Uint8Array<ArrayBuffer> | undefined {
+  if (id.length <= GCM_IV_LENGTH + GCM_TAG_LENGTH) return undefined;
+  const iv = id.subarray(0, GCM_IV_LENGTH);
+  const ciphertext = id.subarray(GCM_IV_LENGTH, -GCM_TAG_LENGTH);
+  const decipher = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: GCM_TAG_LENGTH });
+  decipher.setAAD(rpIdHash);
+  decipher.setAuthTag(id.subarray(-GCM_TAG_LENGTH));
+  try {
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch {
+    // A credential that cannot be authenticated for this RP is not an allow-list match.
+    return undefined;
+  }
 }

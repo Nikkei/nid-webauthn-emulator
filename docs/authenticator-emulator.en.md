@@ -36,7 +36,7 @@ A class that emulates the main functionality of an Authenticator based on the CT
 
 5. **Customizable Parameters**: Various parameters can be customized, including AAGUID, supported algorithms, and user operation simulation.
 
-6. **Stateless Mode**: Processes each command independently without maintaining Authenticator state.
+6. **Stateless Mode**: Processes each command independently without maintaining Authenticator state. Each credential ID is bound to the RP ID used at registration. Re-register legacy stateless credentials that lack this binding with their intended RP.
 
 ## HMAC Secret Extension
 
