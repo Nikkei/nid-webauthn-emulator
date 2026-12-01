@@ -42,6 +42,7 @@ import {
   unpackCredentialManagementRequest,
   unpackRequest,
 } from "./ctap-model";
+import { type CompactRsaPrivateKey, compactRsaPrivateKey, restoreRsaPrivateKey } from "./stateless-rsa-key";
 
 type InteractionResponse = {
   options: { uv: boolean; up: boolean };
@@ -488,7 +489,7 @@ function getCredentialsStateless(
     const payload = unwrapStatelessCredential(key, id, rpIdHash);
     if (!payload) return [];
     const { privateKey, credRandom, backupEligibility, backupState } = EncodeUtils.decodeCbor<{
-      privateKey: Uint8Array<ArrayBuffer>;
+      privateKey: Uint8Array<ArrayBuffer> | CompactRsaPrivateKey;
       credRandom?: Uint8Array<ArrayBuffer>;
       backupEligibility?: boolean;
       backupState?: boolean;
@@ -496,7 +497,7 @@ function getCredentialsStateless(
     const publicKeyCredentialSource: PublicKeyCredentialSource = {
       type: "public-key",
       id,
-      privateKey,
+      privateKey: privateKey instanceof Uint8Array ? privateKey : restoreRsaPrivateKey(privateKey),
       rpId: rpId,
       credRandom,
     };
@@ -668,7 +669,11 @@ function makeCredential(
   const credentialId = statelessKey
     ? wrapStatelessCredential(
         statelessKey,
-        EncodeUtils.encodeCbor({ privateKey, ...backup, ...(credRandom ? { credRandom } : {}) }),
+        EncodeUtils.encodeCbor({
+          privateKey: alg === COSEAlgorithmIdentifier.RS256 ? compactRsaPrivateKey(keyPair.privateKey) : privateKey,
+          ...backup,
+          ...(credRandom ? { credRandom } : {}),
+        }),
         rpId.hash,
       )
     : new Uint8Array(randomBytes(32));
@@ -676,7 +681,7 @@ function makeCredential(
   const publicKeyCredentialSource: PublicKeyCredentialSource = {
     type: "public-key",
     id: credentialId,
-    privateKey: new Uint8Array(keyPair.privateKey.export({ format: "der", type: "pkcs8" })),
+    privateKey,
     rpId: rpId,
     userHandle: user && !statelessKey ? EncodeUtils.bufferSourceToUint8Array(user.id) : undefined,
     credRandom,

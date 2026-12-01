@@ -451,6 +451,31 @@ describe("WebAuthnEmulator Authentication Passkeys Test", () => {
     await server.getAuthenticationVerification(assertion);
   });
 
+  test("stateless RS256 fits in a credential ID and verifies across authenticator instances", async () => {
+    const config = {
+      stateless: true,
+      hmacSecret: "hmac-secret-mc" as const,
+      backupEligibility: true,
+      backupState: true,
+    };
+    const server = new WebAuthnTestServer();
+    const options = await server.getRegistrationOptions(user);
+    const extensions = { prf: { eval: { first: "AQID" } } };
+    const registration = new WebAuthnEmulator(new AuthenticatorEmulator(config)).createJSON(server.origin, {
+      ...options,
+      pubKeyCredParams: [{ type: "public-key", alg: -257 }],
+      extensions,
+    });
+    assert.ok(Buffer.from(registration.id, "base64url").length <= 1023);
+    assert.equal(registration.response.publicKeyAlgorithm, -257);
+    await server.getRegistrationVerification(user, registration);
+    const reader = new WebAuthnEmulator(new AuthenticatorEmulator(config));
+    const assertion = reader.getJSON(server.origin, { ...(await server.getAuthenticationOptions()), extensions });
+    await server.getAuthenticationVerification(assertion);
+    assert.ok(registration.clientExtensionResults.prf?.results);
+    assert.deepEqual(assertion.clientExtensionResults.prf?.results, registration.clientExtensionResults.prf.results);
+  });
+
   test("Stateless Authenticator Test _ OK", async () => {
     const authenticator = new AuthenticatorEmulator({ stateless: true });
     const [emulator, testServer] = await createCredential(authenticator);
