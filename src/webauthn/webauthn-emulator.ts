@@ -17,6 +17,7 @@ import {
 } from "../authenticator/ctap-model";
 import EncodeUtils from "../libs/encode-utils";
 import { DEFAULT_REGISTRATION_ALGORITHMS } from "./registration-algorithms";
+import { validatedAcceptedCredentials } from "./signal-validation";
 import {
   type AttestationObject,
   type AttestedCredentialData,
@@ -160,12 +161,13 @@ export class WebAuthnEmulator {
    * @see https://developer.mozilla.org/en-US/docs/Web/API/PublicKeyCredential/signalAllAcceptedCredentials_static
    */
   public signalAllAcceptedCredentials(options: AllAcceptedCredentialsOptions): void {
-    const acceptedCredentialIds = new Set(options.allAcceptedCredentialIds);
+    const { rpId, userId, allAcceptedCredentialIds } = validatedAcceptedCredentials(options);
+    const acceptedCredentialIds = new Set(allAcceptedCredentialIds);
     this.handleAuthenticatorCall(() => {
-      for (const { user, credentialID } of this.credentialsForRp(options.rpId)) {
-        if (!credentialID || !user || EncodeUtils.encodeBase64Url(user.id) !== options.userId) continue;
+      for (const { user, credentialID } of this.credentialsForRp(rpId)) {
+        if (!credentialID || !user || EncodeUtils.encodeBase64Url(user.id) !== userId) continue;
         if (!acceptedCredentialIds.has(EncodeUtils.encodeBase64Url(credentialID))) {
-          this.deleteCredentialForRp(options.rpId, credentialID);
+          this.deleteCredentialForRp(rpId, credentialID);
         }
       }
     });

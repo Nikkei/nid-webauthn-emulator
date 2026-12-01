@@ -1,4 +1,4 @@
-import { validateSignalRpId } from "../webauthn/signal-validation";
+import { validatedAcceptedCredentials, validateSignalRpId } from "../webauthn/signal-validation";
 import * as Model from "../webauthn/webauthn-model-json";
 
 export const WebAuthnEmulatorGet = "webAuthnEmulatorGet";
@@ -15,6 +15,7 @@ export const HookWebAuthnApis = `
 (function () {
   ${webAuthnModelExports}
   ${validateSignalRpId.toString()}
+  ${validatedAcceptedCredentials.toString()}
 
   window.navigator.credentials.create = async (options) => {
     if (!options.publicKey) return undefined;
@@ -51,10 +52,9 @@ export const HookWebAuthnApis = `
   }
 
   PublicKeyCredential.signalAllAcceptedCredentials = async (options) => {
-    if (!options || !options.userId || !options.allAcceptedCredentialIds) return;
-    const { rpId, userId, allAcceptedCredentialIds } = options;
-    validateSignalRpId(window.origin, rpId);
-    await window.${WebAuthnEmulatorSignalAllAcceptedCredentials}({ rpId, userId, allAcceptedCredentialIds });
+    const signal = validatedAcceptedCredentials(options);
+    validateSignalRpId(window.origin, signal.rpId);
+    await window.${WebAuthnEmulatorSignalAllAcceptedCredentials}(signal);
   }
 
   PublicKeyCredential.signalCurrentUserDetails = async (options) => {

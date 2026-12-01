@@ -86,6 +86,14 @@ describe("Browser Injection Test", () => {
         await assert.rejects(signal(invalid), { name: "SecurityError" });
       }
     }
+    await assert.rejects(
+      PublicKeyCredential.signalAllAcceptedCredentials({
+        rpId: "example.com",
+        userId: "AQ",
+        allAcceptedCredentialIds: ["Ag", "!"],
+      }),
+      TypeError,
+    );
     window.origin = "null";
     await assert.rejects(send[0]("example.com"), { name: "SecurityError" });
     assert.deepEqual(forwarded, [

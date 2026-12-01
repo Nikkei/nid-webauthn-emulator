@@ -650,6 +650,26 @@ describe("WebAuthnEmulator signalUnknownCredential Test", () => {
 });
 
 describe("WebAuthnEmulator signalAllAcceptedCredentials Test", () => {
+  test("rejects the entire notification on an invalid user or credential ID", async () => {
+    const repository = new PasskeysCredentialsMemoryRepository();
+    const emulator = new WebAuthnEmulator(new AuthenticatorEmulator({ credentialsRepository: repository }));
+    const server = new WebAuthnTestServer();
+    const registration = await server.getRegistrationOptions({ username: "signal", id: "signal" });
+    emulator.createJSON(server.origin, registration);
+    const before = repository.loadCredentials();
+    assert.equal(before.length, 1);
+    const userId = EncodeUtils.encodeBase64Url(before[0].user.id);
+    for (const invalid of ["bad!", "AQ==", "A", "A+", "AQ\n", "AR"]) {
+      for (const signal of [
+        { userId, allAcceptedCredentialIds: ["Ag", invalid] },
+        { userId: invalid, allAcceptedCredentialIds: [] },
+      ]) {
+        assert.throws(() => emulator.signalAllAcceptedCredentials({ rpId: server.rpID, ...signal }), TypeError);
+        assert.deepEqual(repository.loadCredentials(), before);
+      }
+    }
+  });
+
   test("Signal All Accepted Credentials _ OK", async () => {
     // Create users
     const user = { username: "user1", id: "user1-id" };
@@ -920,9 +940,7 @@ describe("WebAuthnEmulator getClientExtensionResults.rk coverage", () => {
     const before = repository.loadCredentials();
     assert.equal(before.length, 1);
     const existingId = before.map((c) => EncodeUtils.encodeBase64Url(c.publicKeyCredentialSource.id))[0];
-    const actualUserId = EncodeUtils.encodeBase64Url(before[0].user.id);
-    // ensure mismatch by altering actualUserId
-    const wrongUserId = `${actualUserId}-mismatch`;
+    const wrongUserId = EncodeUtils.encodeBase64Url(Buffer.from("different-user"));
     emulator.signalAllAcceptedCredentials({
       rpId: TEST_RP_ORIGIN.replace("https://", ""),
       userId: wrongUserId,

@@ -19,3 +19,20 @@ export function validateSignalRpId(origin: string, rpId: string): void {
   if (domain !== "localhost" && (!domain.includes(".") || /^[\d.]+$/.test(domain))) throw reject();
   if (hostname !== domain && !hostname.endsWith(`.${domain}`)) throw reject();
 }
+
+export function validatedAcceptedCredentials(options: AllAcceptedCredentialsOptions): AllAcceptedCredentialsOptions {
+  const { rpId, userId, allAcceptedCredentialIds } = options;
+  function validateId(id: string): void {
+    if (typeof id !== "string" || /[^A-Za-z0-9_-]/u.test(id) || id.length % 4 === 1) {
+      throw new TypeError("Expected an unpadded base64url ID");
+    }
+    const base64 = id.replace(/-/g, "+").replace(/_/g, "/");
+    if (btoa(atob(base64)).replace(/=+$/, "") !== base64) throw new TypeError("Expected a canonical base64url ID");
+  }
+
+  validateId(userId);
+  if (!Array.isArray(allAcceptedCredentialIds)) throw new TypeError("Expected an array of accepted credential IDs");
+  const ids = [...allAcceptedCredentialIds];
+  for (const id of ids) validateId(id);
+  return { rpId, userId, allAcceptedCredentialIds: ids };
+}
