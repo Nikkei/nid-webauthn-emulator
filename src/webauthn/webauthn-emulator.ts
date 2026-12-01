@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { AuthenticatorEmulator } from "../authenticator/authenticator-emulator";
 import {
   AuthenticationEmulatorError,
+  type AuthenticatorGetAssertionRequest,
   CREDENTIAL_MANAGEMENT_SUBCOMMAND,
   CTAP_COMMAND,
   CTAP_STATUS_CODE,
@@ -248,72 +249,74 @@ export class WebAuthnEmulator {
     );
   }
 
+  private getAssertion(request: AuthenticatorGetAssertionRequest, prf?: AuthenticationExtensionsPRFInputs) {
+    const issue = (
+      allowList: PublicKeyCredentialDescriptor[] | undefined,
+      values?: AuthenticationExtensionsPRFValues,
+    ) => {
+      const extensions = values ? { "hmac-secret": prfValuesToSalts(values) } : {};
+      const command = packGetAssertionRequest({ ...request, allowList, extensions });
+      const response = unpackGetAssertionResponse(this.authenticator.command(command));
+      return { ...response, credential: response.credential ?? (allowList?.length === 1 ? allowList[0] : undefined) };
+    };
+    const byCredential = prf?.evalByCredential;
+    if (!byCredential || Object.keys(byCredential).length === 0) return issue(request.allowList, prf?.eval);
+    const allowed = request.allowList;
+    if (!allowed?.length) throw new DOMException("prf.evalByCredential requires allowCredentials", "NotSupportedError");
+    const allowedIds = new Set(allowed.map(({ id }) => EncodeUtils.encodeBase64Url(id)));
+    if (Object.keys(byCredential).some((key) => !key || !allowedIds.has(key))) {
+      throw new DOMException("prf.evalByCredential contains a credential id not in allowCredentials", "SyntaxError");
+    }
+    // A CTAP request carries one set of salts. Try each allowed credential with its own inputs.
+    for (const descriptor of allowed) {
+      const id = EncodeUtils.encodeBase64Url(descriptor.id);
+      const values = Object.hasOwn(byCredential, id) ? byCredential[id] : prf.eval;
+      try {
+        return issue([descriptor], values);
+      } catch (error) {
+        if (
+          !(error instanceof AuthenticationEmulatorError && error.status === CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS)
+        ) {
+          throw error;
+        }
+      }
+    }
+    throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS);
+  }
+
   /** @see https://developer.mozilla.org/en-US/docs/Web/API/CredentialsContainer/get */
   public get(
     origin: string,
     options: CredentialRequestOptions,
     relatedOrigins: string[] = [],
   ): RequestPublicKeyCredential {
-    if (!options.publicKey) throw new TypeError("PublicKeyCredentialRequestOptions are required");
+    const publicKey = options.publicKey;
+    if (!publicKey) throw new TypeError("PublicKeyCredentialRequestOptions are required");
 
-    const rpId = new RpId(options.publicKey.rpId ?? new URL(origin).hostname);
+    const rpId = new RpId(publicKey.rpId ?? new URL(origin).hostname);
     if (!rpId.validate(origin, relatedOrigins))
       throw new DOMException(`Invalid rpId: RP_ID=${rpId.value}, ORIGIN=${origin}`, "SecurityError");
 
     const clientData: CollectedClientData = {
       type: "webauthn.get",
-      challenge: EncodeUtils.encodeBase64Url(options.publicKey.challenge),
+      challenge: EncodeUtils.encodeBase64Url(publicKey.challenge),
       origin,
       crossOrigin: false,
     };
 
-    const prf = options.publicKey.extensions?.prf;
-    const requestExtensions: Record<string, unknown> = {};
-    if (prf) {
-      const allowCredentials = options.publicKey.allowCredentials;
-      const evalByCredentialKeys = prf.evalByCredential ? Object.keys(prf.evalByCredential) : [];
-      if (evalByCredentialKeys.length > 0) {
-        if (!allowCredentials?.length) {
-          throw new DOMException("prf.evalByCredential requires allowCredentials", "NotSupportedError");
-        }
-        const allowedIds = new Set(allowCredentials.map((credential) => EncodeUtils.encodeBase64Url(credential.id)));
-        for (const key of evalByCredentialKeys) {
-          if (!allowedIds.has(key)) {
-            throw new DOMException(
-              "prf.evalByCredential contains a credential id not in allowCredentials",
-              "SyntaxError",
-            );
-          }
-        }
-      }
-      let prfValues = prf.eval;
-      // In real browsers the WebAuthn layer selects the credential before building the CTAP request, which
-      // resolves evalByCredential to that credential's salt. The NID emulator selects credentials in the
-      // CTAP layer, so we only handle a single allowed credential to avoid polluting the CTAP layer
-      if (prf.evalByCredential && allowCredentials?.length === 1) {
-        const credentialId = EncodeUtils.encodeBase64Url(allowCredentials[0].id);
-        prfValues = prf.evalByCredential[credentialId] ?? prfValues;
-      }
-      if (prfValues) {
-        requestExtensions["hmac-secret"] = prfValuesToSalts(prfValues);
-      }
-    }
-
-    const authenticatorRequest = packGetAssertionRequest({
-      rpId: rpId.value,
-      clientDataHash: EncodeUtils.bufferSourceToUint8Array(
-        new Uint8Array(createHash("sha256").update(JSON.stringify(clientData)).digest()),
-      ),
-      allowList: options.publicKey.allowCredentials,
-      extensions: requestExtensions,
-      options: toFido2RequestOptions(options.publicKey.userVerification),
-    });
     const authenticatorResponse = this.handleAuthenticatorCall(() =>
-      unpackGetAssertionResponse(this.authenticator.command(authenticatorRequest)),
+      this.getAssertion(
+        {
+          rpId: rpId.value,
+          clientDataHash: new Uint8Array(createHash("sha256").update(JSON.stringify(clientData)).digest()),
+          allowList: publicKey.allowCredentials,
+          options: toFido2RequestOptions(publicKey.userVerification),
+        },
+        publicKey.extensions?.prf,
+      ),
     );
-
-    const responseId =
-      authenticatorResponse.credential?.id ?? (options.publicKey.allowCredentials?.[0]?.id as BufferSource);
+    const responseId = authenticatorResponse.credential?.id;
+    if (!responseId) throw new DOMException("Authenticator omitted the credential ID", "DataError");
 
     const authData = unpackAuthenticatorData(authenticatorResponse.authData);
     const rawId = EncodeUtils.bufferSourceToUint8Array(responseId);

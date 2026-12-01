@@ -1174,6 +1174,48 @@ describe("WebAuthnEmulator PRF extension", () => {
     });
     assert.deepEqual(prfResults(assertedA), resultsA);
     assert.deepEqual(prfResults(assertedB), resultsB);
+
+    const both = emulator.get(rpOrigin, {
+      publicKey: {
+        rpId,
+        challenge,
+        allowCredentials: [credentialA, credentialB].map(({ rawId }) => ({ type: "public-key", id: rawId })),
+        extensions: {
+          prf: {
+            evalByCredential: {
+              [idAB64]: { first: inputA },
+              [idBB64]: { first: inputB },
+            },
+          },
+        },
+      },
+    });
+    assert.deepEqual(prfResults(both), both.id === idAB64 ? resultsA : resultsB);
+  });
+
+  test("multiple allowed credentials use the selected credential's inputs or the default", () => {
+    const emulator = prfEmulator("hmac-secret-mc");
+    const specific = { first: inputB, second: inputA };
+    const fallback = { first: inputA };
+    const created = createCredential(emulator, { prf: { eval: specific } });
+    const unknown = { type: "public-key", id: Uint8Array.of(42) } as const;
+    const allowCredentials = [unknown, { type: "public-key" as const, id: created.rawId }];
+    const get = (prf: AuthenticationExtensionsPRFInputs) =>
+      emulator.get(rpOrigin, {
+        publicKey: { rpId, challenge, allowCredentials, extensions: { prf } },
+      });
+    const selected = get({ eval: fallback, evalByCredential: { [created.id]: specific } });
+    assert.equal(selected.id, created.id);
+    assert.deepEqual(prfResults(selected), prfResults(created));
+    assert.deepEqual(prfResults(get({ evalByCredential: { [created.id]: specific } })), prfResults(created));
+
+    const otherId = EncodeUtils.encodeBase64Url(unknown.id);
+    const expected = assertCredential(emulator, created.rawId, { prf: { eval: fallback } });
+    assert.deepEqual(
+      prfResults(get({ eval: fallback, evalByCredential: { [otherId]: specific } })),
+      prfResults(expected),
+    );
+    assert.equal(get({ evalByCredential: { [otherId]: specific } }).getClientExtensionResults().prf, undefined);
   });
 
   test("evalByCredential without allowCredentials throws NotSupportedError", () => {
