@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { AuthenticatorEmulator } from "../../src/authenticator/authenticator-emulator";
+import { AuthenticatorEmulator, BrowserInjection } from "../../src";
 import EncodeUtils from "../../src/libs/encode-utils";
 import { HookWebAuthnApis } from "../../src/test-utils/browser-injection";
 import { WebAuthnEmulator } from "../../src/webauthn/webauthn-emulator";
@@ -43,18 +43,67 @@ describe("Browser Injection Test", () => {
   test("reports signal capabilities when their bridges are available", async () => {
     const window = {
       navigator: { credentials: { create: undefined, get: undefined } },
-      webAuthnEmulatorSignalUnknownCredential: async () => undefined,
-      webAuthnEmulatorSignalAllAcceptedCredentials: async () => undefined,
-      webAuthnEmulatorSignalCurrentUserDetails: async () => undefined,
+      [BrowserInjection.WebAuthnEmulatorSignalUnknownCredential]: async () => undefined,
+      [BrowserInjection.WebAuthnEmulatorSignalAllAcceptedCredentials]: async () => undefined,
+      [BrowserInjection.WebAuthnEmulatorSignalCurrentUserDetails]: async () => undefined,
     };
     const PublicKeyCredential = {} as Pick<typeof globalThis.PublicKeyCredential, "getClientCapabilities">;
     // biome-ignore lint/security/noGlobalEval: This is a test code.
     eval(HookWebAuthnApis);
-    assert.ok(window.webAuthnEmulatorSignalUnknownCredential);
+    assert.ok(window[BrowserInjection.WebAuthnEmulatorSignalUnknownCredential]);
     const capabilities = await PublicKeyCredential.getClientCapabilities();
     assert.equal(capabilities.signalUnknownCredential, true);
     assert.equal(capabilities.signalAllAcceptedCredentials, true);
     assert.equal(capabilities.signalCurrentUserDetails, true);
+  });
+
+  test("all signal bridges validate the current calling origin before dispatch", async () => {
+    const forwarded: string[] = [];
+    const record = async ({ rpId }: { rpId: string }) => {
+      forwarded.push(rpId);
+    };
+    const window = {
+      origin: "https://login.example.com:8443",
+      navigator: { credentials: {} },
+      [BrowserInjection.WebAuthnEmulatorSignalUnknownCredential]: record,
+      [BrowserInjection.WebAuthnEmulatorSignalAllAcceptedCredentials]: record,
+      [BrowserInjection.WebAuthnEmulatorSignalCurrentUserDetails]: record,
+    };
+    const PublicKeyCredential = {} as typeof globalThis.PublicKeyCredential;
+    // biome-ignore lint/security/noGlobalEval: Exercise the injected browser script.
+    eval(HookWebAuthnApis);
+    const send = [
+      (rpId: string) => PublicKeyCredential.signalUnknownCredential({ rpId, credentialId: "AQ" }),
+      (rpId: string) =>
+        PublicKeyCredential.signalAllAcceptedCredentials({ rpId, userId: "AQ", allAcceptedCredentialIds: [] }),
+      (rpId: string) =>
+        PublicKeyCredential.signalCurrentUserDetails({ rpId, userId: "AQ", name: "u", displayName: "U" }),
+    ];
+    for (const signal of send) {
+      await signal("example.com");
+      await signal("login.example.com");
+      for (const invalid of ["other.example", "in.example.com", "com", "https://example.com", ""]) {
+        await assert.rejects(signal(invalid), { name: "SecurityError" });
+      }
+    }
+    await assert.rejects(
+      PublicKeyCredential.signalAllAcceptedCredentials({
+        rpId: "example.com",
+        userId: "AQ",
+        allAcceptedCredentialIds: ["Ag", "!"],
+      }),
+      TypeError,
+    );
+    window.origin = "null";
+    await assert.rejects(send[0]("example.com"), { name: "SecurityError" });
+    assert.deepEqual(forwarded, [
+      "example.com",
+      "login.example.com",
+      "example.com",
+      "login.example.com",
+      "example.com",
+      "login.example.com",
+    ]);
   });
 
   // The hooked create/get run in-page, so every helper they reach must be exported.

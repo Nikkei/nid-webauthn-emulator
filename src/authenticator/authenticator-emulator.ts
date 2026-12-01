@@ -1,4 +1,12 @@
-import { createCipheriv, createHmac, createPrivateKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  createPrivateKey,
+  generateKeyPairSync,
+  randomBytes,
+  sign,
+} from "node:crypto";
 import EncodeUtils from "../libs/encode-utils";
 import { PasskeysCredentialsMemoryRepository } from "../repository/credentials-memory-repository";
 import type {
@@ -34,6 +42,7 @@ import {
   unpackCredentialManagementRequest,
   unpackRequest,
 } from "./ctap-model";
+import { type CompactRsaPrivateKey, compactRsaPrivateKey, restoreRsaPrivateKey } from "./stateless-rsa-key";
 
 type InteractionResponse = {
   options: { uv: boolean; up: boolean };
@@ -61,6 +70,8 @@ type HmacSecretResult = { credRandom: Uint8Array<ArrayBuffer>; extension: HmacSe
 
 const HMAC_SECRET_SALT_LENGTH = 32;
 const CRED_RANDOM_LENGTH = 32;
+const GCM_IV_LENGTH = 12;
+const GCM_TAG_LENGTH = 16;
 
 export type AuthenticatorParameters = {
   readonly aaguid: Uint8Array<ArrayBuffer>;
@@ -106,7 +117,6 @@ export class AuthenticatorEmulator {
     options: { uv: true, up: true },
   });
 
-  private static readonly DEFAULT_CREDENTIALS_REPOSITORY = new PasskeysCredentialsMemoryRepository();
   private static readonly DEFAULT_STATELESS = false;
   private static readonly DEFAULT_HMAC_SECRET: HmacSecretMode = "none";
   public params: AuthenticatorParameters;
@@ -126,7 +136,7 @@ export class AuthenticatorEmulator {
         params.userGetAssertionInteraction ?? AuthenticatorEmulator.DEFAULT_GET_ASSERTION_INTERACTION,
       credentialsRepository: params.stateless
         ? undefined
-        : (params.credentialsRepository ?? AuthenticatorEmulator.DEFAULT_CREDENTIALS_REPOSITORY),
+        : (params.credentialsRepository ?? new PasskeysCredentialsMemoryRepository()),
       stateless: params.stateless ?? AuthenticatorEmulator.DEFAULT_STATELESS,
       hmacSecret: params.hmacSecret ?? AuthenticatorEmulator.DEFAULT_HMAC_SECRET,
       ...getBackupFlags({
@@ -187,6 +197,19 @@ export class AuthenticatorEmulator {
       default:
         throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_COMMAND);
     }
+  }
+
+  private verificationFlags(
+    interaction: InteractionResponse | undefined,
+    requireUv = false,
+  ): AuthenticatorParameters["verifications"] {
+    if (!interaction) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED);
+    const userVerified = this.params.verifications.userVerified && interaction.options.uv;
+    if (requireUv && !userVerified) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED);
+    return {
+      userPresent: this.params.verifications.userPresent && interaction.options.up,
+      userVerified,
+    };
   }
 
   // Store the current enumeration state
@@ -291,14 +314,15 @@ export class AuthenticatorEmulator {
       throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_NOT_ALLOWED);
     }
 
-    if (!request.subCommandParams?.credentialId) {
+    const { credentialId, rpId } = request.subCommandParams ?? {};
+    if (!credentialId) {
       throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER);
     }
 
-    const credentialId = request.subCommandParams.credentialId;
     const credentials = repository.loadCredentials();
     const credential = credentials.find(
       (cred) =>
+        (rpId === undefined || cred.publicKeyCredentialSource.rpId.value === rpId) &&
         EncodeUtils.encodeBase64Url(cred.publicKeyCredentialSource.id) === EncodeUtils.encodeBase64Url(credentialId),
     );
 
@@ -328,7 +352,7 @@ export class AuthenticatorEmulator {
       extensions: extensions.length > 0 ? extensions : undefined,
       aaguid: this.params.aaguid,
       options: {
-        rk: true,
+        rk: Boolean(this.params.credentialsRepository),
         uv: this.params.verifications.userVerified,
         up: this.params.verifications.userPresent,
       },
@@ -343,6 +367,10 @@ export class AuthenticatorEmulator {
     const rpId = new RpId(request.rp.id);
     const repository = this.params.credentialsRepository;
 
+    if (request.options?.rk && !repository) {
+      throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_OPTION);
+    }
+
     // Exclude list
     if (request.excludeList && request.excludeList.length > 0 && repository) {
       const existingCredentials = getCredentials(rpId, request.excludeList, repository);
@@ -352,25 +380,29 @@ export class AuthenticatorEmulator {
     }
 
     // Algorithm selection
-    const allowAlgSet = new Set(request.pubKeyCredParams.map((param) => param.alg));
-    const alg = this.params.algorithmIdentifiers.find((alg) => allowAlgSet.has(COSEAlgorithmIdentifier[alg]));
-    if (!alg) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM);
+    const supported = this.params.algorithmIdentifiers.map((name) => COSEAlgorithmIdentifier[name]);
+    const preferred = request.pubKeyCredParams.find(
+      ({ type, alg }) => type === "public-key" && supported.includes(alg),
+    );
+    if (!preferred) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM);
 
     // User operation
-    const interactionResponse = this.params.userMakeCredentialInteraction(request.user, request.options);
-    if (!interactionResponse) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED);
+    const flags = this.verificationFlags(
+      this.params.userMakeCredentialInteraction(request.user, request.options),
+      request.options?.uv,
+    );
 
     // Create credential
     const hmacSecret = request.extensions
-      ? makeCredentialHmacSecret(this.params.hmacSecret, request.extensions)
+      ? makeCredentialHmacSecret(this.params.hmacSecret, request.extensions, flags.userVerified)
       : undefined;
     const extensions: Record<string, unknown> = { ...hmacSecret?.extension };
     const credential = makeCredential(
       this.params.aaguid,
       rpId,
-      alg,
+      preferred.alg,
       this.params.transports,
-      interactionResponse,
+      flags,
       this.params,
       request.user,
       repository ? undefined : AuthenticatorEmulator.ENCRYPT_KEY,
@@ -409,8 +441,10 @@ export class AuthenticatorEmulator {
     const credential = credentials[credentials.length - 1];
 
     // User operation
-    const interactionResponse = this.params.userGetAssertionInteraction(credential.user, request.options);
-    if (!interactionResponse) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED);
+    const flags = this.verificationFlags(
+      this.params.userGetAssertionInteraction(credential.user, request.options),
+      request.options?.uv,
+    );
 
     // Get assertion
     const newSignCount = !repository ? 0 : credential.authenticatorData.signCount + this.params.signCounterIncrement;
@@ -419,6 +453,7 @@ export class AuthenticatorEmulator {
           this.params.hmacSecret,
           request.extensions,
           credential.publicKeyCredentialSource.credRandom,
+          flags.userVerified,
         )
       : undefined;
     const extensions: Record<string, unknown> = { ...hmacSecret };
@@ -427,7 +462,7 @@ export class AuthenticatorEmulator {
       request.clientDataHash,
       newSignCount,
       credential.publicKeyCredentialSource,
-      interactionResponse,
+      flags,
       credential.authenticatorData.flags,
       extensions,
     );
@@ -460,23 +495,26 @@ function getCredentialsStateless(
   allowCredentials: PublicKeyCredentialDescriptor[],
   key: Uint8Array<ArrayBuffer>,
 ): PasskeyCredential[] {
-  return allowCredentials.map((descriptor) => {
+  const rpIdHash = rpId.hash;
+  return allowCredentials.flatMap((descriptor) => {
     const id = EncodeUtils.bufferSourceToUint8Array(descriptor.id);
+    const payload = unwrapStatelessCredential(key, id, rpIdHash);
+    if (!payload) return [];
     const { privateKey, credRandom, backupEligibility, backupState } = EncodeUtils.decodeCbor<{
-      privateKey: Uint8Array<ArrayBuffer>;
+      privateKey: Uint8Array<ArrayBuffer> | CompactRsaPrivateKey;
       credRandom?: Uint8Array<ArrayBuffer>;
       backupEligibility?: boolean;
       backupState?: boolean;
-    }>(decryptBytes(key, id));
+    }>(payload);
     const publicKeyCredentialSource: PublicKeyCredentialSource = {
       type: "public-key",
       id,
-      privateKey,
+      privateKey: privateKey instanceof Uint8Array ? privateKey : restoreRsaPrivateKey(privateKey),
       rpId: rpId,
       credRandom,
     };
     const authData: AuthenticatorData = {
-      rpIdHash: rpId.hash,
+      rpIdHash,
       flags: {
         ...getBackupFlags({ backupEligibility, backupState }),
         userPresent: true,
@@ -539,15 +577,14 @@ function getAssertion(
   clientDataHash: Uint8Array<ArrayBuffer>,
   newSignCounter: number,
   credential: PublicKeyCredentialSource,
-  interactionResponse: InteractionResponse,
+  verificationFlags: AuthenticatorParameters["verifications"],
   backupFlags: BackupFlags,
   extensions: object | undefined,
 ): { authData: Uint8Array<ArrayBuffer>; signature: Uint8Array<ArrayBuffer> } {
   const authenticatorData = {
     rpIdHash,
     flags: {
-      userPresent: interactionResponse.options.up,
-      userVerified: interactionResponse.options.uv,
+      ...verificationFlags,
       ...getBackupFlags(backupFlags),
       attestedCredentialData: false,
       extensionData: Boolean(extensions),
@@ -572,22 +609,34 @@ function getAssertion(
   return { authData: packAuthenticatorData(authenticatorData), signature };
 }
 
-function computeHmacSecrets(credRandom: Uint8Array<ArrayBuffer>, salts: unknown): Uint8Array<ArrayBuffer> {
+function computeHmacSecrets(
+  credRandom: Uint8Array<ArrayBuffer>,
+  salts: unknown,
+  userVerified: boolean,
+): Uint8Array<ArrayBuffer> {
   if (
     !(salts instanceof Uint8Array) ||
     (salts.length !== HMAC_SECRET_SALT_LENGTH && salts.length !== 2 * HMAC_SECRET_SALT_LENGTH)
   ) {
     throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER);
   }
+  // Preserve verified outputs for existing credentials. The derivation label is distinct from any 32-byte salt.
+  const key = userVerified
+    ? credRandom
+    : createHmac("sha256", credRandom).update("CTAP2 hmac-secret without UV").digest();
   const outputs = new Uint8Array(salts.length);
   for (let offset = 0; offset < salts.length; offset += HMAC_SECRET_SALT_LENGTH) {
     const salt = salts.subarray(offset, offset + HMAC_SECRET_SALT_LENGTH);
-    outputs.set(createHmac("sha256", credRandom).update(salt).digest(), offset);
+    outputs.set(createHmac("sha256", key).update(salt).digest(), offset);
   }
   return outputs;
 }
 
-function makeCredentialHmacSecret(mode: HmacSecretMode, extensions: object): HmacSecretResult | undefined {
+function makeCredentialHmacSecret(
+  mode: HmacSecretMode,
+  extensions: object,
+  userVerified: boolean,
+): HmacSecretResult | undefined {
   const requested = extensions as Record<string, unknown>;
   const enabled = requested["hmac-secret"] === true;
   const salts = requested["hmac-secret-mc"];
@@ -600,13 +649,14 @@ function makeCredentialHmacSecret(mode: HmacSecretMode, extensions: object): Hma
   if (salts === undefined || mode !== "hmac-secret-mc") {
     return { credRandom, extension: { "hmac-secret": true } };
   }
-  return { credRandom, extension: { "hmac-secret": computeHmacSecrets(credRandom, salts) } };
+  return { credRandom, extension: { "hmac-secret": computeHmacSecrets(credRandom, salts, userVerified) } };
 }
 
 function getAssertionHmacSecret(
   mode: HmacSecretMode,
   extensions: object,
   credRandom: Uint8Array<ArrayBuffer> | undefined,
+  userVerified: boolean,
 ): HmacSecretExtension | undefined {
   const requested = extensions as Record<string, unknown>;
   const salts = requested["hmac-secret"];
@@ -617,15 +667,15 @@ function getAssertionHmacSecret(
   if (!credRandom) {
     return undefined;
   }
-  return { "hmac-secret": computeHmacSecrets(credRandom, salts) };
+  return { "hmac-secret": computeHmacSecrets(credRandom, salts, userVerified) };
 }
 
 function makeCredential(
   aaguid: Uint8Array<ArrayBuffer>,
   rpId: RpId,
-  alg: keyof typeof COSEAlgorithmIdentifier,
+  alg: number,
   transports: AuthenticatorTransport[],
-  interactionResponse: InteractionResponse,
+  verificationFlags: AuthenticatorParameters["verifications"],
   backupFlags: BackupFlags,
   user: PublicKeyCredentialUserEntity | undefined,
   statelessKey: Uint8Array<ArrayBuffer> | undefined,
@@ -633,25 +683,30 @@ function makeCredential(
   extensions: object | undefined,
 ): PasskeyCredential {
   const backup = getBackupFlags(backupFlags);
-  const generatekeyPair = (alg: keyof typeof COSEAlgorithmIdentifier) => {
-    if (alg === "RS256") return generateKeyPairSync("rsa", { modulusLength: 2048 });
-    if (alg === "EdDSA") return generateKeyPairSync("ed25519");
+  const generateKeyPair = (alg: number) => {
+    if (alg === COSEAlgorithmIdentifier.RS256) return generateKeyPairSync("rsa", { modulusLength: 2048 });
+    if (alg === COSEAlgorithmIdentifier.EdDSA) return generateKeyPairSync("ed25519");
     return generateKeyPairSync("ec", { namedCurve: "P-256" });
   };
 
-  const keyPair = generatekeyPair(alg);
+  const keyPair = generateKeyPair(alg);
   const privateKey = new Uint8Array(keyPair.privateKey.export({ format: "der", type: "pkcs8" }));
   const credentialId = statelessKey
-    ? encryptBytes(
+    ? wrapStatelessCredential(
         statelessKey,
-        EncodeUtils.encodeCbor({ privateKey, ...backup, ...(credRandom ? { credRandom } : {}) }),
+        EncodeUtils.encodeCbor({
+          privateKey: alg === COSEAlgorithmIdentifier.RS256 ? compactRsaPrivateKey(keyPair.privateKey) : privateKey,
+          ...backup,
+          ...(credRandom ? { credRandom } : {}),
+        }),
+        rpId.hash,
       )
     : new Uint8Array(randomBytes(32));
 
   const publicKeyCredentialSource: PublicKeyCredentialSource = {
     type: "public-key",
     id: credentialId,
-    privateKey: new Uint8Array(keyPair.privateKey.export({ format: "der", type: "pkcs8" })),
+    privateKey,
     rpId: rpId,
     userHandle: user && !statelessKey ? EncodeUtils.bufferSourceToUint8Array(user.id) : undefined,
     credRandom,
@@ -667,8 +722,7 @@ function makeCredential(
     rpIdHash: rpId.hash,
     flags: {
       ...backup,
-      userPresent: interactionResponse.options.up,
-      userVerified: interactionResponse.options.uv,
+      ...verificationFlags,
       attestedCredentialData: true,
       extensionData: Boolean(extensions),
     },
@@ -688,16 +742,32 @@ function makeCredential(
   };
 }
 
-function encryptBytes(key: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  const iv = randomBytes(16);
-  const cipher = createCipheriv("aes-256-ctr", key, iv);
-  const encrypted = cipher.update(data);
-  return Buffer.concat([iv, encrypted, cipher.final()]);
+function wrapStatelessCredential(
+  key: Uint8Array<ArrayBuffer>,
+  payload: Uint8Array<ArrayBuffer>,
+  rpIdHash: Uint8Array<ArrayBuffer>,
+): Uint8Array<ArrayBuffer> {
+  const iv = randomBytes(GCM_IV_LENGTH);
+  const cipher = createCipheriv("aes-256-gcm", key, iv, { authTagLength: GCM_TAG_LENGTH });
+  cipher.setAAD(rpIdHash);
+  return Buffer.concat([iv, cipher.update(payload), cipher.final(), cipher.getAuthTag()]);
 }
 
-function decryptBytes(key: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  const iv = data.slice(0, 16);
-  const encrypted = data.slice(16);
-  const cipher = createCipheriv("aes-256-ctr", key, iv);
-  return Buffer.concat([cipher.update(encrypted), cipher.final()]);
+function unwrapStatelessCredential(
+  key: Uint8Array<ArrayBuffer>,
+  id: Uint8Array<ArrayBuffer>,
+  rpIdHash: Uint8Array<ArrayBuffer>,
+): Uint8Array<ArrayBuffer> | undefined {
+  if (id.length <= GCM_IV_LENGTH + GCM_TAG_LENGTH) return undefined;
+  const iv = id.subarray(0, GCM_IV_LENGTH);
+  const ciphertext = id.subarray(GCM_IV_LENGTH, -GCM_TAG_LENGTH);
+  const decipher = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: GCM_TAG_LENGTH });
+  decipher.setAAD(rpIdHash);
+  decipher.setAuthTag(id.subarray(-GCM_TAG_LENGTH));
+  try {
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch {
+    // A credential that cannot be authenticated for this RP is not an allow-list match.
+    return undefined;
+  }
 }

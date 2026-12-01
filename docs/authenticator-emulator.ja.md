@@ -36,14 +36,14 @@ CTAP プロトコルに基づいた Authenticator の主要な機能をエミュ
 
 5. **カスタマイズ可能なパラメータ**: AAGUID やサポートするアルゴリズム、ユーザー操作のシミュレーションなど、様々なパラメータをカスタマイズできます。
 
-6. **ステートレスモード**: Authenticator の状態を保持せず、各コマンドの処理を独立して行います。
+6. **ステートレスモード**: Authenticator の状態を保持せず、各コマンドの処理を独立して行います。資格情報 ID は登録時の RP ID に結び付けられます。RP ID に結び付いていない旧形式のステートレス資格情報は、使用する RP で再登録してください。
 
 ## HMAC Secret 拡張
 
 このエミュレータは、WebAuthn PRF 拡張の実装のバックエンドとなりうる CTAP2 の `hmac-secret` 拡張を実装しています。`hmacSecret` パラメータで選択し、デフォルトは `"none"` です。
 
 - **`"none"`**: `authenticatorGetInfo` の対応拡張一覧にも含めず、拡張の処理も行いません。
-- **`"hmac-secret"`**: `authenticatorGetInfo` の対応拡張一覧に含めます。`authenticatorMakeCredential` では 32 バイトのシークレット（`CredRandom`）を生成して資格情報とともに保存し、`authenticatorGetAssertion` では要求された salt ごとに `HMAC-SHA-256(CredRandom, salt)` を返します（salt が 1 つなら 32 バイト、2 つなら 64 バイトの入力になります）。
+- **`"hmac-secret"`** は登録時に資格情報ごとに32バイトのシークレットを生成します。認証時は本人確認の有無に応じて別々の鍵で各 salt の HMAC-SHA-256 を計算します。WebAuthn の PRF 評価には本人確認が必要です。
 - **`"hmac-secret-mc"`**: `hmac-secret-mc` も対応拡張一覧に含め、`authenticatorGetAssertion` に加えて `authenticatorMakeCredential`（CTAP 2.2）で渡された salt も評価します。
 
 `CredRandom` は資格情報とともに永続化されるため、エミュレータのインスタンスをまたいでも同じ salt に対して同じ出力を再現できます。
@@ -51,6 +51,7 @@ CTAP プロトコルに基づいた Authenticator の主要な機能をエミュ
 ## セキュリティ考慮事項
 
 - 排他リストと許可リストの処理: 資格情報の作成時や認証時に、適切な資格情報のフィルタリングを行います。
+- エミュレータの `deleteCredential` サブコマンドは資格情報 ID だけで削除できます。`subCommandParams.rpId` も指定すると登録時の RP ID と照合します。WebAuthn の通知で削除できるのは指定した RP の資格情報だけです。
 - 署名カウンターの管理: 認証ごとに署名カウンターを増加させ、再生攻撃を防止します。
 
 ## エラーハンドリング

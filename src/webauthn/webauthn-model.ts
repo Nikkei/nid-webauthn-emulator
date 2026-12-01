@@ -155,7 +155,7 @@ export function unpackAttestationObject(attestationObject: Uint8Array<ArrayBuffe
 export function unpackAuthenticatorData(authData: Uint8Array<ArrayBuffer>): AuthenticatorData {
   const rpIdHash = authData.slice(0, 32);
   const flags = unpackAuthenticatorDataFlags(authData[32]);
-  const signCount = (authData[33] << 24) | (authData[34] << 16) | (authData[35] << 8) | authData[36];
+  const signCount = new DataView(authData.buffer, authData.byteOffset, authData.byteLength).getUint32(33);
 
   let offset = 37;
   let attestedCredentialData: AttestedCredentialData | undefined;
@@ -235,7 +235,10 @@ export function parsePublicKeyCredentialSourceFromJSON(json: PublicKeyCredential
 }
 
 /** @see https://www.w3.org/TR/webauthn-3/#CreateCred-async-loop */
-export function toFido2CreateOptions(criteria?: AuthenticatorSelectionCriteria): AuthenticatorOptions {
+export function toFido2CreateOptions(
+  criteria?: AuthenticatorSelectionCriteria,
+  supportsResidentKey = true,
+): AuthenticatorOptions {
   let requireResidentKey = false;
   let userVerification = false;
 
@@ -244,7 +247,7 @@ export function toFido2CreateOptions(criteria?: AuthenticatorSelectionCriteria):
       if (criteria.residentKey === "required") {
         requireResidentKey = true;
       } else if (criteria.residentKey === "preferred") {
-        requireResidentKey = true;
+        requireResidentKey = supportsResidentKey;
       } else if (criteria.residentKey === "discouraged") {
         requireResidentKey = false;
       }

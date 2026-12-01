@@ -349,11 +349,24 @@ describe("Authenticator Credential Management Tests", () => {
 
     test("deleteCredential without credentialId throws invalid parameter", () => {
       const authenticator = new AuthenticatorEmulator();
-      const req = packCredentialManagementRequest({ subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential });
+      const req = packCredentialManagementRequest({
+        subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
+        subCommandParams: { rpId: rpId1 },
+      });
       assert.throws(
         () => authenticator.command(req),
         new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER),
       );
+    });
+
+    test("deleteCredential accepts a credential ID without an RP ID", () => {
+      const credentials = repository.loadCredentials();
+      const req = packCredentialManagementRequest({
+        subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
+        subCommandParams: { credentialId: credentials[0].publicKeyCredentialSource.id },
+      });
+      authenticator.command(req);
+      assert.deepEqual(repository.loadCredentials(), credentials.slice(1));
     });
 
     test("deleteCredential for non-existent id throws no credentials", () => {
@@ -361,7 +374,7 @@ describe("Authenticator Credential Management Tests", () => {
       const credentialId = EncodeUtils.strToUint8Array("non-existent-id");
       const req = packCredentialManagementRequest({
         subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
-        subCommandParams: { credentialId },
+        subCommandParams: { credentialId, rpId: rpId1 },
       });
       assert.throws(
         () => authenticator.command(req),
@@ -499,6 +512,28 @@ describe("hmac-secret extension", () => {
 
     const output2 = extensionOutput(getAssertion(authenticator, credentialId, { "hmac-secret": salt1 }).authData);
     assert.deepEqual(output2, output1);
+  });
+
+  test("CTAP uses distinct stable hmac-secret outputs with and without UV", () => {
+    let verified = false;
+    const authenticator = new AuthenticatorEmulator({
+      hmacSecret: "hmac-secret-mc",
+      userMakeCredentialInteraction: () => ({ options: { up: true, uv: verified } }),
+      userGetAssertionInteraction: () => ({ options: { up: true, uv: verified } }),
+    });
+    const created = makeCredential(authenticator, user, { "hmac-secret": true, "hmac-secret-mc": salt1 });
+    const id = credentialIdOf(created.authData);
+    const evaluate = () => extensionOutput(getAssertion(authenticator, id, { "hmac-secret": salt1 }).authData);
+    const withoutUV = extensionOutput(created.authData);
+    assertUint8Array(withoutUV);
+    assert.deepEqual(evaluate(), withoutUV);
+    verified = true;
+    const withUV = evaluate();
+    assertUint8Array(withUV);
+    assert.notDeepEqual(withUV, withoutUV);
+    assert.deepEqual(evaluate(), withUV);
+    verified = false;
+    assert.deepEqual(evaluate(), withoutUV);
   });
 
   test("hmac-secret-mc makeCredential produces matching getAssertion output", () => {

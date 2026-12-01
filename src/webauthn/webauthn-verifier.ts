@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, type KeyObject, verify } from "node:crypto";
 import { decodeCbor, decodeCborWithRemainder } from "../libs/cbor";
+import { DEFAULT_REGISTRATION_ALGORITHMS } from "./registration-algorithms";
 
 export type WebAuthnVerificationAlgorithm = -7 | -8 | -257;
 
@@ -45,7 +46,7 @@ export interface WebAuthnVerificationExpectations {
 
 export interface VerifyRegistrationOptions extends WebAuthnVerificationExpectations {
   response: RegistrationResponseJSON;
-  /** Algorithms offered in pubKeyCredParams. Defaults to ES256, Ed25519 and RS256. */
+  /** Algorithms offered in pubKeyCredParams. An empty list selects ES256 and RS256. Omitting the option also permits Ed25519. */
   supportedAlgorithmIDs?: readonly number[];
 }
 
@@ -275,12 +276,13 @@ function readPublicKey(value: unknown): { algorithm: WebAuthnVerificationAlgorit
  */
 export function verifyRegistration(options: VerifyRegistrationOptions): RegistrationVerificationResult {
   validateExpectations(options);
-  const allowedAlgorithms = options.supportedAlgorithmIDs ?? [-7, -8, -257];
+  const { supportedAlgorithmIDs = [-7, -8, -257] } = options;
   check(
-    Array.isArray(allowedAlgorithms) && allowedAlgorithms.length > 0 && allowedAlgorithms.every(Number.isSafeInteger),
+    Array.isArray(supportedAlgorithmIDs) && supportedAlgorithmIDs.every(Number.isSafeInteger),
     "INVALID_OPTIONS",
-    "supportedAlgorithmIDs must be a non-empty array of algorithm IDs",
+    "supportedAlgorithmIDs must be an array of integer algorithm IDs",
   );
+  const allowedAlgorithms = supportedAlgorithmIDs.length ? supportedAlgorithmIDs : DEFAULT_REGISTRATION_ALGORITHMS;
   return checked("INVALID_RESPONSE", "Malformed registration response", () => {
     const { response } = options;
     verifyClientData(response, "webauthn.create", options);

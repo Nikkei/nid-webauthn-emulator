@@ -36,14 +36,14 @@ A class that emulates the main functionality of an Authenticator based on the CT
 
 5. **Customizable Parameters**: Various parameters can be customized, including AAGUID, supported algorithms, and user operation simulation.
 
-6. **Stateless Mode**: Processes each command independently without maintaining Authenticator state.
+6. **Stateless Mode**: Processes each command independently without maintaining Authenticator state. Each credential ID is bound to the RP ID used at registration. Re-register legacy stateless credentials that lack this binding with their intended RP.
 
 ## HMAC Secret Extension
 
 The emulator implements the CTAP2 `hmac-secret` extension, which backs the WebAuthn PRF extension. It is selected with the `hmacSecret` parameter and defaults to `"none"`:
 
 - **`"none"`**: the extension is neither advertised by `authenticatorGetInfo` nor processed.
-- **`"hmac-secret"`**: advertised by `authenticatorGetInfo`. At `authenticatorMakeCredential` the authenticator generates a 32-byte secret (`CredRandom`) and stores it with the credential. At `authenticatorGetAssertion` it returns `HMAC-SHA-256(CredRandom, salt)` for each requested salt (32 byte input for one salt, 64 for two).
+- **`"hmac-secret"`** generates a 32-byte per-credential secret at registration. Assertions use HMAC-SHA-256 with distinct keys for verified and unverified operations. WebAuthn PRF evaluation requires user verification.
 - **`"hmac-secret-mc"`**: additionally advertises `hmac-secret-mc` and evaluates salts supplied at `authenticatorMakeCredential` (CTAP 2.2) in addition to `authenticatorGetAssertion`.
 
 `CredRandom` is persisted with the credential so that assertions reproduce the same outputs for the same salts across emulator instances.
@@ -51,6 +51,7 @@ The emulator implements the CTAP2 `hmac-secret` extension, which backs the WebAu
 ## Security Considerations
 
 - Exclude list and allow list processing: Performs appropriate credential filtering during credential creation and authentication.
+- The emulator's `deleteCredential` subcommand accepts a credential ID. Supplying `subCommandParams.rpId` also checks the stored RP ID. WebAuthn signals only delete credentials belonging to the specified RP.
 - Signature counter management: Increases the signature counter with each authentication to prevent replay attacks.
 
 ## Error Handling

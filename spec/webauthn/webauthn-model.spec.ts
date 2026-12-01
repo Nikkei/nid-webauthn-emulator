@@ -7,13 +7,24 @@ import {
   type AttestationObject,
   type PublicKeyCredentialSource,
   packAttestationObject,
+  packAuthenticatorData,
   parsePublicKeyCredentialSourceFromJSON,
   RpId,
   toFido2CreateOptions,
   toFido2RequestOptions,
   toPublickeyCredentialSourceJSON,
   unpackAttestationObject,
+  unpackAuthenticatorData,
 } from "../../src/webauthn/webauthn-model";
+
+test("round-trips unsigned 32-bit signature counters in a subarray", () => {
+  for (const signCount of [0x7fffffff, 0x80000000, 0xffffffff]) {
+    const packed = packAuthenticatorData({ flags: {}, rpIdHash: new Uint8Array(32), signCount });
+    const buffer = new Uint8Array(packed.length + 8);
+    buffer.set(packed, 8);
+    assert.equal(unpackAuthenticatorData(buffer.subarray(8)).signCount, signCount);
+  }
+});
 
 describe("RP ID validation", () => {
   for (const [rpId, origin] of [

@@ -177,6 +177,7 @@ describe("WebAuthn JSON Model Test", () => {
 
   test("Get Response JSON optional test", async () => {
     const emulator = new WebAuthnEmulator();
+    emulator.create("https://test-rp.org", { publicKey: creationOption });
     const customOption = { publicKey: { ...requestOption, allowCredentials: undefined } };
     const json = emulator.getJSON("https://test-rp.org", toRequestOptionsJSON(customOption.publicKey));
     const customJson: AuthenticationResponseJSON = {

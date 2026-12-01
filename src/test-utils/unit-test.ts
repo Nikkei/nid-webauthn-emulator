@@ -1,4 +1,5 @@
 import { AuthenticatorEmulator } from "../authenticator/authenticator-emulator";
+import { validateSignalRpId } from "../webauthn/signal-validation";
 import { WebAuthnEmulator } from "../webauthn/webauthn-emulator";
 import {
   encodeBase64Url,
@@ -48,12 +49,20 @@ export const createPasskeysEmulator = (params?: PasskeysEmulatorParams) => {
   const instance = new WebAuthnEmulator(authenticator);
   const origin = params?.origin ?? "http://localhost";
 
+  function validateSignal<T extends { rpId: string }>(options: T): T {
+    const signal = { ...options, rpId: options.rpId };
+    validateSignalRpId(origin, signal.rpId);
+    return signal;
+  }
+
   const publicKeyCredentials = {
     isConditionalMediationAvailable: async () => Promise.resolve(params?.autofill ?? true),
-    signalUnknownCredential: async (options: UnknownCredentialOptions) => instance.signalUnknownCredential(options),
+    signalUnknownCredential: async (options: UnknownCredentialOptions) =>
+      instance.signalUnknownCredential(validateSignal(options)),
     signalAllAcceptedCredentials: async (options: AllAcceptedCredentialsOptions) =>
-      instance.signalAllAcceptedCredentials(options),
-    signalCurrentUserDetails: async (options: CurrentUserDetailsOptions) => instance.signalCurrentUserDetails(options),
+      instance.signalAllAcceptedCredentials(validateSignal(options)),
+    signalCurrentUserDetails: async (options: CurrentUserDetailsOptions) =>
+      instance.signalCurrentUserDetails(validateSignal(options)),
     getClientCapabilities: async (): Promise<PublicKeyCredentialClientCapabilities> => ({
       conditionalCreate: true,
       conditionalGet: params?.autofill ?? true,

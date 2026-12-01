@@ -35,8 +35,8 @@ function objectKeyToCborMapKey(key: string): string | number {
 }
 
 function appendCborValue(out: number[], value: unknown): void {
-  if (value instanceof Uint8Array) {
-    appendCborByteString(out, value);
+  if (ArrayBuffer.isView(value)) {
+    appendCborByteString(out, new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
     return;
   }
   if (value instanceof ArrayBuffer) {

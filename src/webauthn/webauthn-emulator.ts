@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { AuthenticatorEmulator } from "../authenticator/authenticator-emulator";
 import {
   AuthenticationEmulatorError,
+  type AuthenticatorGetAssertionRequest,
   CREDENTIAL_MANAGEMENT_SUBCOMMAND,
   CTAP_COMMAND,
   CTAP_STATUS_CODE,
+  type CTAPAuthenticatorRequest,
   packCredentialManagementRequest,
   packGetAssertionRequest,
   packMakeCredentialRequest,
@@ -14,9 +16,12 @@ import {
   unpackMakeCredentialResponse,
 } from "../authenticator/ctap-model";
 import EncodeUtils from "../libs/encode-utils";
+import { DEFAULT_REGISTRATION_ALGORITHMS } from "./registration-algorithms";
+import { validatedAcceptedCredentials } from "./signal-validation";
 import {
   type AttestationObject,
   type AttestedCredentialData,
+  type AuthenticatorData,
   type CollectedClientData,
   packAttestationObject,
   packAuthenticatorData,
@@ -55,6 +60,12 @@ export class WebAuthnEmulatorError extends Error {}
 export class WebAuthnEmulator {
   constructor(public authenticator: AuthenticatorEmulator = new AuthenticatorEmulator()) {}
 
+  private sendCommand(request: CTAPAuthenticatorRequest) {
+    const response = this.authenticator.command(request);
+    if (response.status !== CTAP_STATUS_CODE.CTAP2_OK) throw new AuthenticationEmulatorError(response.status);
+    return response;
+  }
+
   private mapAuthenticatorErrorToDOMException(error: AuthenticationEmulatorError): DOMException {
     let name: string;
     switch (error.status) {
@@ -63,6 +74,9 @@ export class WebAuthnEmulator {
         break;
       case CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM:
         name = "NotSupportedError";
+        break;
+      case CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_OPTION:
+        name = "ConstraintError";
         break;
       case CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED:
       case CTAP_STATUS_CODE.CTAP2_ERR_NOT_ALLOWED:
@@ -111,10 +125,14 @@ export class WebAuthnEmulator {
     return response.toJSON();
   }
 
-  public getAuthenticatorInfo(): AuthenticatorInfo {
-    const authenticatorInfo = this.handleAuthenticatorCall(() =>
-      unpackGetInfoResponse(this.authenticator.command({ command: CTAP_COMMAND.authenticatorGetInfo })),
+  private getCtapInfo() {
+    return this.handleAuthenticatorCall(() =>
+      unpackGetInfoResponse(this.sendCommand({ command: CTAP_COMMAND.authenticatorGetInfo })),
     );
+  }
+
+  public getAuthenticatorInfo(): AuthenticatorInfo {
+    const authenticatorInfo = this.getCtapInfo();
     return {
       version: authenticatorInfo.versions.join(", "),
       aaguid: EncodeUtils.encodeBase64Url(authenticatorInfo.aaguid),
@@ -126,18 +144,21 @@ export class WebAuthnEmulator {
   }
 
   public signalUnknownCredential(options: UnknownCredentialOptions): void {
-    const credentialId = decodeBase64Url(options.credentialId);
-    this.handleAuthenticatorCall(() =>
-      this.authenticator.command(
-        packCredentialManagementRequest({
-          subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
-          subCommandParams: {
-            credentialId: EncodeUtils.bufferSourceToUint8Array(credentialId),
-            rpId: options.rpId,
-          },
-        }),
-      ),
-    );
+    const credentialId = Buffer.from(decodeBase64Url(options.credentialId));
+    try {
+      const match = this.credentialsForRp(options.rpId).find(
+        (credential) => credential.credentialID && credentialId.equals(credential.credentialID),
+      );
+      if (match?.credentialID) this.deleteCredentialForRp(options.rpId, match.credentialID);
+    } catch (error) {
+      if (!(error instanceof AuthenticationEmulatorError)) throw error;
+      if (
+        error.status === CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS ||
+        (error.status === CTAP_STATUS_CODE.CTAP2_ERR_NOT_ALLOWED && this.authenticator.params.stateless)
+      )
+        return;
+      throw this.mapAuthenticatorErrorToDOMException(error);
+    }
   }
 
   /**
@@ -145,76 +166,51 @@ export class WebAuthnEmulator {
    * @see https://developer.mozilla.org/en-US/docs/Web/API/PublicKeyCredential/signalAllAcceptedCredentials_static
    */
   public signalAllAcceptedCredentials(options: AllAcceptedCredentialsOptions): void {
-    // Create a set of accepted credential IDs for quick lookup
-    const acceptedCredentialIds = new Set(options.allAcceptedCredentialIds);
-
-    // Start enumerating credentials for the specified RP
-    const beginResponse = this.handleAuthenticatorCall(() =>
-      unpackCredentialManagementResponse(
-        this.authenticator.command(
-          packCredentialManagementRequest({
-            subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.enumerateCredentialsBegin,
-            subCommandParams: {
-              rpId: options.rpId,
-            },
-          }),
-        ),
-      ),
-    );
-
-    // Get the total number of credentials
-    const totalCredentials = beginResponse.totalCredentials ?? 0;
-
-    // Get all credentials for the RP and delete those not in the accepted list
-    this.processCredentials(options.rpId, options.userId, acceptedCredentialIds, totalCredentials);
+    const { rpId, userId, allAcceptedCredentialIds } = validatedAcceptedCredentials(options);
+    const acceptedCredentialIds = new Set(allAcceptedCredentialIds);
+    this.handleAuthenticatorCall(() => {
+      for (const { user, credentialID } of this.credentialsForRp(rpId)) {
+        if (!credentialID || !user || EncodeUtils.encodeBase64Url(user.id) !== userId) continue;
+        if (!acceptedCredentialIds.has(EncodeUtils.encodeBase64Url(credentialID))) {
+          this.deleteCredentialForRp(rpId, credentialID);
+        }
+      }
+    });
   }
 
-  /**
-   * Process credentials for an RP and delete those not in the accepted list
-   */
-  private processCredentials(
-    rpId: string,
-    userId: string,
-    acceptedCredentialIds: Set<string>,
-    totalCredentials: number,
-  ): void {
-    // Process each credential
-    for (let i = 0; i < totalCredentials; i++) {
-      // Get next credential and unpack the response
-      const credResponse = this.handleAuthenticatorCall(() =>
+  private credentialsForRp(rpId: string) {
+    if (!rpId) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER);
+    const first = unpackCredentialManagementResponse(
+      this.sendCommand(
+        packCredentialManagementRequest({
+          subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.enumerateCredentialsBegin,
+          subCommandParams: { rpId },
+        }),
+      ),
+    );
+    const credentials = first.credentialID ? [first] : [];
+    const total = first.totalCredentials ?? credentials.length;
+    while (credentials.length < total) {
+      credentials.push(
         unpackCredentialManagementResponse(
-          this.authenticator.command(
+          this.sendCommand(
             packCredentialManagementRequest({
               subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.enumerateCredentialsGetNextCredential,
             }),
           ),
         ),
       );
-
-      // Skip if this is not for the user we're looking for
-      if (credResponse.user && EncodeUtils.encodeBase64Url(credResponse.user.id) !== userId) {
-        continue;
-      }
-
-      // Delete credential if it's not in the accepted list
-      if (credResponse.credentialID) {
-        const credentialId = EncodeUtils.encodeBase64Url(credResponse.credentialID);
-        if (!acceptedCredentialIds.has(credentialId)) {
-          // Delete the credential directly
-          this.handleAuthenticatorCall(() =>
-            this.authenticator.command(
-              packCredentialManagementRequest({
-                subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
-                subCommandParams: {
-                  credentialId: credResponse.credentialID,
-                  rpId: rpId,
-                },
-              }),
-            ),
-          );
-        }
-      }
     }
+    return credentials;
+  }
+
+  private deleteCredentialForRp(rpId: string, credentialId: Uint8Array<ArrayBuffer>): void {
+    this.sendCommand(
+      packCredentialManagementRequest({
+        subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
+        subCommandParams: { rpId, credentialId },
+      }),
+    );
   }
 
   /**
@@ -233,7 +229,7 @@ export class WebAuthnEmulator {
 
     // Update user information using the credential management API
     this.handleAuthenticatorCall(() =>
-      this.authenticator.command(
+      this.sendCommand(
         packCredentialManagementRequest({
           subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.updateUserInformation,
           subCommandParams: {
@@ -245,74 +241,88 @@ export class WebAuthnEmulator {
     );
   }
 
+  private getAssertion(
+    request: AuthenticatorGetAssertionRequest,
+    supportsHmacSecret: boolean,
+    prf?: AuthenticationExtensionsPRFInputs,
+  ) {
+    const issue = (
+      allowList: PublicKeyCredentialDescriptor[] | undefined,
+      values?: AuthenticationExtensionsPRFValues,
+    ) => {
+      const salts = values && supportsHmacSecret ? prfValuesToSalts(values) : undefined;
+      const command = packGetAssertionRequest({
+        ...request,
+        allowList,
+        options: salts ? { ...request.options, uv: true } : request.options,
+        extensions: salts ? { "hmac-secret": salts } : {},
+      });
+      const response = unpackGetAssertionResponse(this.sendCommand(command));
+      return { ...response, credential: response.credential ?? (allowList?.length === 1 ? allowList[0] : undefined) };
+    };
+    const byCredential = prf?.evalByCredential;
+    if (!byCredential || Object.keys(byCredential).length === 0) return issue(request.allowList, prf?.eval);
+    const allowed = request.allowList;
+    if (!allowed?.length) throw new DOMException("prf.evalByCredential requires allowCredentials", "NotSupportedError");
+    const allowedIds = new Set(allowed.map(({ id }) => EncodeUtils.encodeBase64Url(id)));
+    if (Object.keys(byCredential).some((key) => !key || !allowedIds.has(key))) {
+      throw new DOMException("prf.evalByCredential contains a credential id not in allowCredentials", "SyntaxError");
+    }
+    // A CTAP request carries one set of salts. Try each allowed credential with its own inputs.
+    for (const descriptor of allowed) {
+      const id = EncodeUtils.encodeBase64Url(descriptor.id);
+      const values = Object.hasOwn(byCredential, id) ? byCredential[id] : prf.eval;
+      try {
+        return issue([descriptor], values);
+      } catch (error) {
+        if (
+          !(error instanceof AuthenticationEmulatorError && error.status === CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS)
+        ) {
+          throw error;
+        }
+      }
+    }
+    throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS);
+  }
+
   /** @see https://developer.mozilla.org/en-US/docs/Web/API/CredentialsContainer/get */
   public get(
     origin: string,
     options: CredentialRequestOptions,
     relatedOrigins: string[] = [],
   ): RequestPublicKeyCredential {
-    if (!options.publicKey) throw new TypeError("PublicKeyCredentialRequestOptions are required");
+    const publicKey = options.publicKey;
+    if (!publicKey) throw new TypeError("PublicKeyCredentialRequestOptions are required");
 
-    const rpId = new RpId(options.publicKey.rpId ?? new URL(origin).hostname);
+    const rpId = new RpId(publicKey.rpId ?? new URL(origin).hostname);
     if (!rpId.validate(origin, relatedOrigins))
       throw new DOMException(`Invalid rpId: RP_ID=${rpId.value}, ORIGIN=${origin}`, "SecurityError");
 
     const clientData: CollectedClientData = {
       type: "webauthn.get",
-      challenge: EncodeUtils.encodeBase64Url(options.publicKey.challenge),
+      challenge: EncodeUtils.encodeBase64Url(publicKey.challenge),
       origin,
       crossOrigin: false,
     };
 
-    const prf = options.publicKey.extensions?.prf;
-    const requestExtensions: Record<string, unknown> = {};
-    if (prf) {
-      const allowCredentials = options.publicKey.allowCredentials;
-      const evalByCredentialKeys = prf.evalByCredential ? Object.keys(prf.evalByCredential) : [];
-      if (evalByCredentialKeys.length > 0) {
-        if (!allowCredentials?.length) {
-          throw new DOMException("prf.evalByCredential requires allowCredentials", "NotSupportedError");
-        }
-        const allowedIds = new Set(allowCredentials.map((credential) => EncodeUtils.encodeBase64Url(credential.id)));
-        for (const key of evalByCredentialKeys) {
-          if (!allowedIds.has(key)) {
-            throw new DOMException(
-              "prf.evalByCredential contains a credential id not in allowCredentials",
-              "SyntaxError",
-            );
-          }
-        }
-      }
-      let prfValues = prf.eval;
-      // In real browsers the WebAuthn layer selects the credential before building the CTAP request, which
-      // resolves evalByCredential to that credential's salt. The NID emulator selects credentials in the
-      // CTAP layer, so we only handle a single allowed credential to avoid polluting the CTAP layer
-      if (prf.evalByCredential && allowCredentials?.length === 1) {
-        const credentialId = EncodeUtils.encodeBase64Url(allowCredentials[0].id);
-        prfValues = prf.evalByCredential[credentialId] ?? prfValues;
-      }
-      if (prfValues) {
-        requestExtensions["hmac-secret"] = prfValuesToSalts(prfValues);
-      }
-    }
-
-    const authenticatorRequest = packGetAssertionRequest({
-      rpId: rpId.value,
-      clientDataHash: EncodeUtils.bufferSourceToUint8Array(
-        new Uint8Array(createHash("sha256").update(JSON.stringify(clientData)).digest()),
-      ),
-      allowList: options.publicKey.allowCredentials,
-      extensions: requestExtensions,
-      options: toFido2RequestOptions(options.publicKey.userVerification),
-    });
+    const info = this.getCtapInfo();
+    const userVerification = selectUserVerification(publicKey.userVerification, info.options?.uv, "NotAllowedError");
     const authenticatorResponse = this.handleAuthenticatorCall(() =>
-      unpackGetAssertionResponse(this.authenticator.command(authenticatorRequest)),
+      this.getAssertion(
+        {
+          rpId: rpId.value,
+          clientDataHash: new Uint8Array(createHash("sha256").update(JSON.stringify(clientData)).digest()),
+          allowList: publicKey.allowCredentials,
+          options: toFido2RequestOptions(userVerification),
+        },
+        info.extensions?.includes("hmac-secret") === true,
+        publicKey.extensions?.prf,
+      ),
     );
+    const responseId = authenticatorResponse.credential?.id;
+    if (!responseId) throw new DOMException("Authenticator omitted the credential ID", "DataError");
 
-    const responseId =
-      authenticatorResponse.credential?.id ?? (options.publicKey.allowCredentials?.[0]?.id as BufferSource);
-
-    const authData = unpackAuthenticatorData(authenticatorResponse.authData);
+    const authData = readVerifiedAuthData(authenticatorResponse.authData, userVerification);
     const rawId = EncodeUtils.bufferSourceToUint8Array(responseId);
 
     const publicKeyCredential: RequestPublicKeyCredential = {
@@ -332,8 +342,7 @@ export class WebAuthnEmulator {
         const results: AuthenticationExtensionsClientOutputs = {
           credProps: { rk: authenticatorResponse.user !== undefined },
         };
-        const extensions = authData.extensions as { "hmac-secret"?: Uint8Array<ArrayBuffer> | boolean } | undefined;
-        const hmacOutput = extensions?.["hmac-secret"];
+        const hmacOutput = hmacSecretOutput(authData);
         if (hmacOutput instanceof Uint8Array) {
           results.prf = { results: hmacSecretToPrfResults(hmacOutput) };
         }
@@ -369,30 +378,37 @@ export class WebAuthnEmulator {
     if (prf?.evalByCredential !== undefined) {
       throw new DOMException("prf.evalByCredential is not supported during credential creation", "NotSupportedError");
     }
+    const info = this.getCtapInfo();
     const requestExtensions: Record<string, unknown> = {};
-    if (prf) {
-      requestExtensions["hmac-secret"] = true;
-      if (prf.eval) {
-        requestExtensions["hmac-secret-mc"] = prfValuesToSalts(prf.eval);
-      }
-    }
+    const prfValues = info.extensions?.includes("hmac-secret-mc") ? prf?.eval : undefined;
+    if (prf && info.extensions?.includes("hmac-secret")) requestExtensions["hmac-secret"] = true;
+    if (prfValues) requestExtensions["hmac-secret-mc"] = prfValuesToSalts(prfValues);
 
+    const supportsResidentKey = info.options?.rk === true;
+    const selection = options.publicKey.authenticatorSelection;
+    const userVerification = selectUserVerification(
+      prfValues ? "required" : selection?.userVerification,
+      info.options?.uv,
+      "ConstraintError",
+    );
     const authenticatorRequest = packMakeCredentialRequest({
       clientDataHash: EncodeUtils.bufferSourceToUint8Array(
         new Uint8Array(createHash("sha256").update(clientDataJSON).digest()),
       ),
       rp: { name: options.publicKey.rp.name, id: rpId.value },
       user: options.publicKey.user,
-      pubKeyCredParams: options.publicKey.pubKeyCredParams,
+      pubKeyCredParams: options.publicKey.pubKeyCredParams.length
+        ? options.publicKey.pubKeyCredParams
+        : DEFAULT_REGISTRATION_ALGORITHMS.map((alg) => ({ type: "public-key", alg })),
       excludeList: options.publicKey.excludeCredentials,
       extensions: requestExtensions,
-      options: toFido2CreateOptions(options.publicKey.authenticatorSelection),
+      options: toFido2CreateOptions({ ...selection, userVerification }, supportsResidentKey),
     });
     const authenticatorResponse = this.handleAuthenticatorCall(() =>
-      unpackMakeCredentialResponse(this.authenticator.command(authenticatorRequest)),
+      unpackMakeCredentialResponse(this.sendCommand(authenticatorRequest)),
     );
 
-    const authData = unpackAuthenticatorData(authenticatorResponse.authData);
+    const authData = readVerifiedAuthData(authenticatorResponse.authData, userVerification);
     const attestedCredentialData = authData.attestedCredentialData as AttestedCredentialData;
 
     const attestationObject: AttestationObject = {
@@ -418,10 +434,9 @@ export class WebAuthnEmulator {
       response,
       authenticatorAttachment: null,
       getClientExtensionResults: () => {
-        const results: AuthenticationExtensionsClientOutputs = { credProps: { rk: true } };
+        const results: AuthenticationExtensionsClientOutputs = { credProps: { rk: supportsResidentKey } };
         if (prf) {
-          const extensions = authData.extensions as { "hmac-secret"?: Uint8Array<ArrayBuffer> | boolean } | undefined;
-          const hmacOutput = extensions?.["hmac-secret"];
+          const hmacOutput = hmacSecretOutput(authData);
           if (hmacOutput instanceof Uint8Array) {
             results.prf = { enabled: true, results: hmacSecretToPrfResults(hmacOutput) };
           } else {
@@ -437,12 +452,32 @@ export class WebAuthnEmulator {
   }
 }
 
+function selectUserVerification(
+  requirement: UserVerificationRequirement | undefined,
+  supported: boolean | undefined,
+  unavailableError: "ConstraintError" | "NotAllowedError",
+): UserVerificationRequirement {
+  if (supported) return requirement ?? "preferred";
+  if (requirement === "required")
+    throw new DOMException("Authenticator does not support user verification", unavailableError);
+  return "discouraged";
+}
+
+function hmacSecretOutput(data: AuthenticatorData) {
+  return (data.extensions as { "hmac-secret"?: Uint8Array<ArrayBuffer> | boolean } | undefined)?.["hmac-secret"];
+}
+
+function readVerifiedAuthData(bytes: Uint8Array<ArrayBuffer>, userVerification: UserVerificationRequirement) {
+  const data = unpackAuthenticatorData(bytes);
+  if (!data.flags.userVerified && (userVerification === "required" || hmacSecretOutput(data) instanceof Uint8Array)) {
+    throw new DOMException("Authenticator did not verify the user", "NotAllowedError");
+  }
+  return data;
+}
+
 // A PRF input maps to a CTAP hmac-secret salt as SHA-256("WebAuthn PRF" || 0x00 || input).
 function prfInputToSalt(input: BufferSource): Uint8Array<ArrayBuffer> {
   const inputBytes = EncodeUtils.bufferSourceToUint8Array(input);
-  if (inputBytes.length === 0) {
-    throw new TypeError("PRF eval input must not be empty");
-  }
   const data = new Uint8Array(PRF_SALT_PREFIX.length + 1 + inputBytes.length);
   data.set(PRF_SALT_PREFIX, 0);
   data.set(inputBytes, PRF_SALT_PREFIX.length + 1);

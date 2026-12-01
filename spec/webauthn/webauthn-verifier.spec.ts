@@ -132,6 +132,16 @@ for (const vector of vectors) {
       assert.equal(credential.counter, 0);
     });
 
+    test("uses the WebAuthn registration defaults for an explicitly empty offer", () => {
+      const verify = () =>
+        verifyRegistration({ response: vector.registration, ...expected, supportedAlgorithmIDs: [] });
+      if (vector.algorithm === -8) {
+        assert.throws(verify, failure("ALGORITHM_NOT_ALLOWED"));
+      } else {
+        assert.equal(verify().credential.algorithm, vector.algorithm);
+      }
+    });
+
     test("enforces the algorithms offered by the caller", () => {
       assert.equal(
         verifyRegistration({
@@ -601,10 +611,7 @@ describe("Public verification policy", () => {
     const server = new WebAuthnTestServer();
     const options = await server.getRegistrationOptions({ id: "user", username: "test" });
     const emulator = new WebAuthnEmulator(
-      new AuthenticatorEmulator({
-        userMakeCredentialInteraction: (user) => ({ user, options: { up: true, uv: false } }),
-        userGetAssertionInteraction: (user) => ({ user, options: { up: true, uv: false } }),
-      }),
+      new AuthenticatorEmulator({ verifications: { userPresent: true, userVerified: false } }),
     );
     const response = emulator.createJSON(server.origin, options);
     const expectations = {
@@ -702,7 +709,7 @@ describe("Public verification policy", () => {
         verifyRegistration({
           response: vector.registration,
           ...expected,
-          supportedAlgorithmIDs: [],
+          supportedAlgorithmIDs: [Number.NaN],
         }),
       failure("INVALID_OPTIONS"),
     );
