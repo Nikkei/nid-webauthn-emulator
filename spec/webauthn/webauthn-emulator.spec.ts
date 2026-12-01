@@ -147,6 +147,20 @@ describe("Credential backup flags", () => {
 
 describe("WebAuthnEmulator Registration Passkeys Test", () => {
   const user = { username: "test", id: "test" };
+  test("preserves the bytes of a user handle supplied as an ArrayBuffer view", async () => {
+    const server = new WebAuthnTestServer();
+    const options = parseCreationOptionsFromJSON(await server.getRegistrationOptions(user));
+    const bytes = Uint8Array.of(0, 0, 1, 2, 3, 4, 0, 0);
+    for (const id of [new DataView(bytes.buffer, 2, 4), new Uint16Array(bytes.buffer, 2, 2)]) {
+      const emulator = new WebAuthnEmulator();
+      const created = emulator.create(server.origin, { publicKey: { ...options, user: { ...options.user, id } } });
+      const assertion = emulator.get(server.origin, {
+        publicKey: { challenge: options.challenge, allowCredentials: [{ type: "public-key", id: created.rawId }] },
+      });
+      assert.deepEqual(assertion.response.userHandle, bytes.slice(2, 6).buffer);
+    }
+  });
+
   test("Create Passkeys test _ OK", async () => {
     const emulator = new WebAuthnEmulator();
     const testServer = new WebAuthnTestServer();
