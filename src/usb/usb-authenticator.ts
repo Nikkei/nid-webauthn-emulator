@@ -35,10 +35,6 @@ export class UsbAuthenticator {
   });
   private remaining?: RemainingAssertions;
 
-  constructor(private readonly rpId: string) {
-    if (!rpId.trim()) throw new TypeError("An RP ID is required");
-  }
-
   command(payload: Buffer, channel: number): Buffer {
     const command = payload[0];
     try {
@@ -61,7 +57,9 @@ export class UsbAuthenticator {
       if (options.pinAuth || options.pinProtocol !== undefined) return Buffer.from([0x33]); // PIN_AUTH_INVALID
       if (command === CTAP_COMMAND.authenticatorMakeCredential) {
         const make = request as AuthenticatorMakeCredentialRequest;
-        if (make.rp.id !== this.rpId) return Buffer.from([CTAP_STATUS_CODE.CTAP2_ERR_OPERATION_DENIED]);
+        if (typeof make.rp?.id !== "string" || !make.rp.id.trim()) {
+          return Buffer.from([CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER]);
+        }
         if (!(make.user.id instanceof Uint8Array) || !make.user.id.length || make.user.id.length > 64) {
           return Buffer.from([CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER]);
         }
@@ -77,9 +75,11 @@ export class UsbAuthenticator {
   }
 
   private getAssertion(request: AuthenticatorGetAssertionRequest, channel: number): Buffer {
-    if (request.rpId !== this.rpId) return Buffer.from([CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS]);
     if (request.allowList?.length) return this.assertion(request);
-    const descriptors = this.repository.loadCredentials().map((credential) => credential.publicKeyCredentialDescriptor);
+    const descriptors = this.repository
+      .loadCredentials()
+      .filter((credential) => credential.publicKeyCredentialSource.rpId.value === request.rpId)
+      .map((credential) => credential.publicKeyCredentialDescriptor);
     const count = descriptors.length;
     const first = descriptors.pop();
     if (!first) return Buffer.from([CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS]);

@@ -205,7 +205,7 @@ await webauthnIO.getAuthenticationVerification(requestCredential);
 
 ## Linux の仮想 USB セキュリティキーで試す
 
-`nid-webauthn-usb <rp-id>` を起動すると、同じ Linux ホスト上の Chrome から仮想 USB セキュリティキーを使えます。VM を使う場合は Chrome も VM 内で起動してください。仮想キーはユーザー操作と本人確認を模擬し、指定した RP（Relying Party）の鍵をメモリに保持します。
+`nid-webauthn-usb` を起動すると、同じ Linux ホスト上の Chrome から仮想 USB セキュリティキーを使えます。VM を使う場合は Chrome も VM 内で起動してください。仮想キーはユーザー操作と本人確認を模擬します。鍵はメモリに保持し、登録・認証にはブラウザが送る RP ID（Relying Party ID）を使います。
 
 ### 仮想キーを起動する
 
@@ -214,10 +214,10 @@ Ubuntu 24.04 に Node.js 24 と pnpm を用意し、リポジトリのルート�
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
-node dist/src/usb/cli.js webauthn.io
+node dist/src/usb/cli.js
 ```
 
-この端末は開いたままにします。引数の `webauthn.io` はデモサイトの RP ID です。自分のサイトで試す場合はそのサイトの RP ID を指定します。ローカルのテストページなら、たとえば `localhost` です。
+テスト中はこの端末を開いたままにします。
 
 ### Chrome で登録・認証する
 

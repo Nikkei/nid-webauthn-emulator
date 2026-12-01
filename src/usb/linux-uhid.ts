@@ -73,14 +73,15 @@ function handleEvent(hid: CtapHid, data: Buffer): DataView<ArrayBuffer>[] {
 }
 
 /**
- * Serve an in-memory CTAP2 test key for one RP on the local Linux host.
+ * Serve an in-memory CTAP2 test key on the local Linux host.
  * User presence and verification are simulated. Credentials expire when the device closes.
  * Requires read/write access to /dev/uhid. Abort the signal to disconnect the device.
  */
-export async function runLinuxUsbAuthenticator(rpId: string, signal?: AbortSignal): Promise<void> {
+export async function runLinuxUsbAuthenticator(signal?: AbortSignal): Promise<void> {
+  if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError("Expected an AbortSignal");
   if (signal?.aborted) return;
   if (process.platform !== "linux") throw new Error("The USB authenticator requires Linux /dev/uhid");
-  const authenticator = new UsbAuthenticator(rpId);
+  const authenticator = new UsbAuthenticator();
   const hid = new CtapHid((payload, channel) => authenticator.command(payload, channel));
   const fd = openSync("/dev/uhid", constants.O_RDWR | constants.O_NONBLOCK);
   const input = Buffer.alloc(DESCRIPTOR_OFFSET + DATA_MAX);

@@ -206,7 +206,7 @@ await webauthnIO.getAuthenticationVerification(requestCredential);
 
 ## Test with a virtual USB security key on Linux
 
-The `nid-webauthn-usb <rp-id>` CLI exposes a virtual security key to Chrome on the same Linux host. If you use a VM, run Chrome inside the VM too. The key simulates user presence and verification and stores credentials in memory for one relying party (RP).
+The `nid-webauthn-usb` CLI exposes a virtual security key to Chrome on the same Linux host. If you use a VM, run Chrome inside the VM too. The key simulates user presence and verification. It stores credentials in memory and uses the browser's relying party ID (RP ID) for registration and authentication.
 
 ### Start the key
 
@@ -215,10 +215,10 @@ On Ubuntu 24.04 with Node.js 24 and pnpm, run the following from the repository 
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
-node dist/src/usb/cli.js webauthn.io
+node dist/src/usb/cli.js
 ```
 
-Leave this terminal open. The argument `webauthn.io` is the demo site's RP ID. To test your own site, use its RP ID, such as `localhost` for a local test page.
+Leave this terminal open while testing.
 
 ### Register and authenticate in Chrome
 
