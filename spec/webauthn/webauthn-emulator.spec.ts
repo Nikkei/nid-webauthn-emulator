@@ -22,6 +22,10 @@ import WebAuthnEmulator, {
   verifyAuthentication,
   verifyRegistration,
 } from "../../src";
+import {
+  type AuthenticatorCredentialManagementRequest,
+  CREDENTIAL_MANAGEMENT_SUBCOMMAND,
+} from "../../src/authenticator/ctap-model";
 import EncodeUtils from "../../src/libs/encode-utils";
 import { PasskeysCredentialsFileRepository } from "../../src/repository/credentials-file-repository";
 import { PasskeysCredentialsMemoryRepository } from "../../src/repository/credentials-memory-repository";
@@ -525,10 +529,20 @@ describe("WebAuthnEmulator getAuthenticatorInfo Test", () => {
 
 describe("WebAuthnEmulator signalUnknownCredential Test", () => {
   test("Signal Unknown Credential _ OK", async () => {
+    class IdOnlyDeleteAuthenticator extends AuthenticatorEmulator {
+      override authenticatorCredentialManagement(request: AuthenticatorCredentialManagementRequest) {
+        if (request.subCommand === CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential) {
+          return super.authenticatorCredentialManagement({
+            ...request,
+            subCommandParams: { credentialId: request.subCommandParams?.credentialId },
+          });
+        }
+        return super.authenticatorCredentialManagement(request);
+      }
+    }
     const user = { username: "test-signal", id: "test-signal" };
-    // Create a new emulator with a clean repository
     const repository = new PasskeysCredentialsMemoryRepository();
-    const authenticator = new AuthenticatorEmulator({
+    const authenticator = new IdOnlyDeleteAuthenticator({
       credentialsRepository: repository,
     });
     const emulator = new WebAuthnEmulator(authenticator);

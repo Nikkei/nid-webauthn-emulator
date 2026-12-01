@@ -310,14 +310,14 @@ export class AuthenticatorEmulator {
     }
 
     const { credentialId, rpId } = request.subCommandParams ?? {};
-    if (!credentialId || !rpId) {
+    if (!credentialId) {
       throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER);
     }
 
     const credentials = repository.loadCredentials();
     const credential = credentials.find(
       (cred) =>
-        cred.publicKeyCredentialSource.rpId.value === rpId &&
+        (rpId === undefined || cred.publicKeyCredentialSource.rpId.value === rpId) &&
         EncodeUtils.encodeBase64Url(cred.publicKeyCredentialSource.id) === EncodeUtils.encodeBase64Url(credentialId),
     );
 

@@ -137,18 +137,14 @@ export class WebAuthnEmulator {
   }
 
   public signalUnknownCredential(options: UnknownCredentialOptions): void {
-    const credentialId = decodeBase64Url(options.credentialId);
-    this.handleAuthenticatorCall(() =>
-      this.sendCommand(
-        packCredentialManagementRequest({
-          subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
-          subCommandParams: {
-            credentialId: EncodeUtils.bufferSourceToUint8Array(credentialId),
-            rpId: options.rpId,
-          },
-        }),
-      ),
-    );
+    const credentialId = Buffer.from(decodeBase64Url(options.credentialId));
+    this.handleAuthenticatorCall(() => {
+      const match = this.credentialsForRp(options.rpId).find(
+        (credential) => credential.credentialID && credentialId.equals(credential.credentialID),
+      );
+      if (!match?.credentialID) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS);
+      this.deleteCredentialForRp(options.rpId, match.credentialID);
+    });
   }
 
   /**
@@ -156,43 +152,31 @@ export class WebAuthnEmulator {
    * @see https://developer.mozilla.org/en-US/docs/Web/API/PublicKeyCredential/signalAllAcceptedCredentials_static
    */
   public signalAllAcceptedCredentials(options: AllAcceptedCredentialsOptions): void {
-    // Create a set of accepted credential IDs for quick lookup
     const acceptedCredentialIds = new Set(options.allAcceptedCredentialIds);
-
-    // Start enumerating credentials for the specified RP
-    const beginResponse = this.handleAuthenticatorCall(() =>
-      unpackCredentialManagementResponse(
-        this.sendCommand(
-          packCredentialManagementRequest({
-            subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.enumerateCredentialsBegin,
-            subCommandParams: {
-              rpId: options.rpId,
-            },
-          }),
-        ),
-      ),
-    );
-
-    // Get the total number of credentials
-    const totalCredentials = beginResponse.totalCredentials ?? 0;
-
-    // Get all credentials for the RP and delete those not in the accepted list
-    this.processCredentials(options.rpId, options.userId, acceptedCredentialIds, totalCredentials);
+    this.handleAuthenticatorCall(() => {
+      for (const { user, credentialID } of this.credentialsForRp(options.rpId)) {
+        if (!credentialID || !user || EncodeUtils.encodeBase64Url(user.id) !== options.userId) continue;
+        if (!acceptedCredentialIds.has(EncodeUtils.encodeBase64Url(credentialID))) {
+          this.deleteCredentialForRp(options.rpId, credentialID);
+        }
+      }
+    });
   }
 
-  /**
-   * Process credentials for an RP and delete those not in the accepted list
-   */
-  private processCredentials(
-    rpId: string,
-    userId: string,
-    acceptedCredentialIds: Set<string>,
-    totalCredentials: number,
-  ): void {
-    // Process each credential
-    for (let i = 0; i < totalCredentials; i++) {
-      // Get next credential and unpack the response
-      const credResponse = this.handleAuthenticatorCall(() =>
+  private credentialsForRp(rpId: string) {
+    if (!rpId) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER);
+    const first = unpackCredentialManagementResponse(
+      this.sendCommand(
+        packCredentialManagementRequest({
+          subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.enumerateCredentialsBegin,
+          subCommandParams: { rpId },
+        }),
+      ),
+    );
+    const credentials = first.credentialID ? [first] : [];
+    const total = first.totalCredentials ?? credentials.length;
+    while (credentials.length < total) {
+      credentials.push(
         unpackCredentialManagementResponse(
           this.sendCommand(
             packCredentialManagementRequest({
@@ -201,31 +185,17 @@ export class WebAuthnEmulator {
           ),
         ),
       );
-
-      // Skip if this is not for the user we're looking for
-      if (credResponse.user && EncodeUtils.encodeBase64Url(credResponse.user.id) !== userId) {
-        continue;
-      }
-
-      // Delete credential if it's not in the accepted list
-      if (credResponse.credentialID) {
-        const credentialId = EncodeUtils.encodeBase64Url(credResponse.credentialID);
-        if (!acceptedCredentialIds.has(credentialId)) {
-          // Delete the credential directly
-          this.handleAuthenticatorCall(() =>
-            this.sendCommand(
-              packCredentialManagementRequest({
-                subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
-                subCommandParams: {
-                  credentialId: credResponse.credentialID,
-                  rpId: rpId,
-                },
-              }),
-            ),
-          );
-        }
-      }
     }
+    return credentials;
+  }
+
+  private deleteCredentialForRp(rpId: string, credentialId: Uint8Array<ArrayBuffer>): void {
+    this.sendCommand(
+      packCredentialManagementRequest({
+        subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
+        subCommandParams: { rpId, credentialId },
+      }),
+    );
   }
 
   /**

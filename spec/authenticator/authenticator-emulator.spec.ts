@@ -359,17 +359,14 @@ describe("Authenticator Credential Management Tests", () => {
       );
     });
 
-    test("deleteCredential requires the RP ID", () => {
+    test("deleteCredential accepts a credential ID without an RP ID", () => {
       const credentials = repository.loadCredentials();
       const req = packCredentialManagementRequest({
         subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
         subCommandParams: { credentialId: credentials[0].publicKeyCredentialSource.id },
       });
-      assert.throws(
-        () => authenticator.command(req),
-        new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER),
-      );
-      assert.deepEqual(repository.loadCredentials(), credentials);
+      authenticator.command(req);
+      assert.deepEqual(repository.loadCredentials(), credentials.slice(1));
     });
 
     test("deleteCredential for non-existent id throws no credentials", () => {

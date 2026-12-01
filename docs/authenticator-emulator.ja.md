@@ -51,7 +51,7 @@ CTAP プロトコルに基づいた Authenticator の主要な機能をエミュ
 ## セキュリティ考慮事項
 
 - 排他リストと許可リストの処理: 資格情報の作成時や認証時に、適切な資格情報のフィルタリングを行います。
-- エミュレータの `deleteCredential` サブコマンドには `subCommandParams.rpId` と `subCommandParams.credentialId` の両方が必要です。登録時の RP ID と資格情報 ID が一致した場合に削除します。
+- エミュレータの `deleteCredential` サブコマンドは資格情報 ID だけで削除できます。`subCommandParams.rpId` も指定すると登録時の RP ID と照合します。WebAuthn の通知で削除できるのは指定した RP の資格情報だけです。
 - 署名カウンターの管理: 認証ごとに署名カウンターを増加させ、再生攻撃を防止します。
 
 ## エラーハンドリング
