@@ -43,7 +43,7 @@ CTAP プロトコルに基づいた Authenticator の主要な機能をエミュ
 このエミュレータは、WebAuthn PRF 拡張の実装のバックエンドとなりうる CTAP2 の `hmac-secret` 拡張を実装しています。`hmacSecret` パラメータで選択し、デフォルトは `"none"` です。
 
 - **`"none"`**: `authenticatorGetInfo` の対応拡張一覧にも含めず、拡張の処理も行いません。
-- **`"hmac-secret"`**: `authenticatorGetInfo` の対応拡張一覧に含めます。`authenticatorMakeCredential` では 32 バイトのシークレット（`CredRandom`）を生成して資格情報とともに保存し、`authenticatorGetAssertion` では要求された salt ごとに `HMAC-SHA-256(CredRandom, salt)` を返します（salt が 1 つなら 32 バイト、2 つなら 64 バイトの入力になります）。
+- **`"hmac-secret"`** は登録時に資格情報ごとに32バイトのシークレットを生成します。認証時は本人確認の有無に応じて別々の鍵で各 salt の HMAC-SHA-256 を計算します。WebAuthn の PRF 評価には本人確認が必要です。
 - **`"hmac-secret-mc"`**: `hmac-secret-mc` も対応拡張一覧に含め、`authenticatorGetAssertion` に加えて `authenticatorMakeCredential`（CTAP 2.2）で渡された salt も評価します。
 
 `CredRandom` は資格情報とともに永続化されるため、エミュレータのインスタンスをまたいでも同じ salt に対して同じ出力を再現できます。

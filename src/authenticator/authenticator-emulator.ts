@@ -394,7 +394,7 @@ export class AuthenticatorEmulator {
 
     // Create credential
     const hmacSecret = request.extensions
-      ? makeCredentialHmacSecret(this.params.hmacSecret, request.extensions)
+      ? makeCredentialHmacSecret(this.params.hmacSecret, request.extensions, flags.userVerified)
       : undefined;
     const extensions: Record<string, unknown> = { ...hmacSecret?.extension };
     const credential = makeCredential(
@@ -453,6 +453,7 @@ export class AuthenticatorEmulator {
           this.params.hmacSecret,
           request.extensions,
           credential.publicKeyCredentialSource.credRandom,
+          flags.userVerified,
         )
       : undefined;
     const extensions: Record<string, unknown> = { ...hmacSecret };
@@ -608,22 +609,34 @@ function getAssertion(
   return { authData: packAuthenticatorData(authenticatorData), signature };
 }
 
-function computeHmacSecrets(credRandom: Uint8Array<ArrayBuffer>, salts: unknown): Uint8Array<ArrayBuffer> {
+function computeHmacSecrets(
+  credRandom: Uint8Array<ArrayBuffer>,
+  salts: unknown,
+  userVerified: boolean,
+): Uint8Array<ArrayBuffer> {
   if (
     !(salts instanceof Uint8Array) ||
     (salts.length !== HMAC_SECRET_SALT_LENGTH && salts.length !== 2 * HMAC_SECRET_SALT_LENGTH)
   ) {
     throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER);
   }
+  // Preserve verified outputs for existing credentials. The derivation label is distinct from any 32-byte salt.
+  const key = userVerified
+    ? credRandom
+    : createHmac("sha256", credRandom).update("CTAP2 hmac-secret without UV").digest();
   const outputs = new Uint8Array(salts.length);
   for (let offset = 0; offset < salts.length; offset += HMAC_SECRET_SALT_LENGTH) {
     const salt = salts.subarray(offset, offset + HMAC_SECRET_SALT_LENGTH);
-    outputs.set(createHmac("sha256", credRandom).update(salt).digest(), offset);
+    outputs.set(createHmac("sha256", key).update(salt).digest(), offset);
   }
   return outputs;
 }
 
-function makeCredentialHmacSecret(mode: HmacSecretMode, extensions: object): HmacSecretResult | undefined {
+function makeCredentialHmacSecret(
+  mode: HmacSecretMode,
+  extensions: object,
+  userVerified: boolean,
+): HmacSecretResult | undefined {
   const requested = extensions as Record<string, unknown>;
   const enabled = requested["hmac-secret"] === true;
   const salts = requested["hmac-secret-mc"];
@@ -636,13 +649,14 @@ function makeCredentialHmacSecret(mode: HmacSecretMode, extensions: object): Hma
   if (salts === undefined || mode !== "hmac-secret-mc") {
     return { credRandom, extension: { "hmac-secret": true } };
   }
-  return { credRandom, extension: { "hmac-secret": computeHmacSecrets(credRandom, salts) } };
+  return { credRandom, extension: { "hmac-secret": computeHmacSecrets(credRandom, salts, userVerified) } };
 }
 
 function getAssertionHmacSecret(
   mode: HmacSecretMode,
   extensions: object,
   credRandom: Uint8Array<ArrayBuffer> | undefined,
+  userVerified: boolean,
 ): HmacSecretExtension | undefined {
   const requested = extensions as Record<string, unknown>;
   const salts = requested["hmac-secret"];
@@ -653,7 +667,7 @@ function getAssertionHmacSecret(
   if (!credRandom) {
     return undefined;
   }
-  return { "hmac-secret": computeHmacSecrets(credRandom, salts) };
+  return { "hmac-secret": computeHmacSecrets(credRandom, salts, userVerified) };
 }
 
 function makeCredential(

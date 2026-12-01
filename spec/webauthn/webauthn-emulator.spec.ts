@@ -388,10 +388,21 @@ describe("WebAuthnEmulator Authentication Passkeys Test", () => {
         return response;
       }
     }
-    const emulator = new WebAuthnEmulator(new UnverifiedAuthenticator());
+    const emulator = new WebAuthnEmulator(new UnverifiedAuthenticator({ hmacSecret: "hmac-secret-mc" }));
     const server = new WebAuthnTestServer();
     const registration = await server.getRegistrationOptions(user);
-    const created = emulator.createJSON(server.origin, registration);
+    const created = emulator.createJSON(server.origin, { ...registration, extensions: { prf: {} } });
+    const extensions = { prf: { eval: { first: "AQ" } } };
+    assert.throws(
+      () =>
+        emulator.getJSON(server.origin, {
+          challenge: registration.challenge,
+          userVerification: "discouraged",
+          allowCredentials: [{ type: "public-key", id: created.id }],
+          extensions,
+        }),
+      { name: "NotAllowedError" },
+    );
     assert.throws(
       () =>
         emulator.getJSON(server.origin, {
@@ -1187,6 +1198,70 @@ describe("WebAuthnEmulator PRF extension", () => {
     }
     return results;
   }
+
+  test("PRF evaluation requests UV on registration and assertion even when discouraged", () => {
+    const emulator = new WebAuthnEmulator(
+      new AuthenticatorEmulator({
+        hmacSecret: "hmac-secret-mc",
+        userMakeCredentialInteraction: (_user, options) => ({ options: { up: true, uv: options?.uv === true } }),
+        userGetAssertionInteraction: (_user, options) => ({ options: { up: true, uv: options?.uv === true } }),
+      }),
+    );
+    const values = { first: inputA };
+    const created = emulator.create(rpOrigin, {
+      publicKey: {
+        rp: { id: rpId, name: rpId },
+        user,
+        challenge,
+        pubKeyCredParams,
+        authenticatorSelection: { userVerification: "discouraged" },
+        extensions: { prf: { eval: values } },
+      },
+    });
+    const asserted = emulator.get(rpOrigin, {
+      publicKey: {
+        rpId,
+        challenge,
+        allowCredentials: [{ type: "public-key", id: created.rawId }],
+        userVerification: "discouraged",
+        extensions: { prf: { evalByCredential: { [created.id]: values } } },
+      },
+    });
+    assert.equal(
+      unpackAuthenticatorData(new Uint8Array(created.response.getAuthenticatorData())).flags.userVerified,
+      true,
+    );
+    assert.equal(unpackAuthenticatorData(new Uint8Array(asserted.response.authenticatorData)).flags.userVerified, true);
+    assert.deepEqual(prfResults(created), prfResults(asserted));
+  });
+
+  test("unavailable UV prevents evaluation but still permits PRF enrollment and assertions without an applicable input", () => {
+    const emulator = new WebAuthnEmulator(
+      new AuthenticatorEmulator({
+        hmacSecret: "hmac-secret-mc",
+        verifications: { userPresent: true, userVerified: false },
+      }),
+    );
+    const repository = emulator.authenticator.params.credentialsRepository;
+    const evalInputs = { prf: { eval: { first: inputA } } };
+    assert.throws(() => createCredential(emulator, evalInputs), { name: "ConstraintError" });
+    assert.equal(repository?.loadCredentials().length, 0);
+    const created = createCredential(emulator, { prf: {} });
+    assert.equal(created.getClientExtensionResults().prf?.enabled, true);
+    assert.throws(() => assertCredential(emulator, created.rawId, evalInputs), { name: "NotAllowedError" });
+    assert.equal(repository?.loadCredentials()[0].authenticatorData.signCount, 0);
+    const unknown = Uint8Array.of(1);
+    const asserted = emulator.get(rpOrigin, {
+      publicKey: {
+        rpId,
+        challenge,
+        allowCredentials: [unknown, created.rawId].map((id) => ({ type: "public-key", id })),
+        extensions: { prf: { evalByCredential: { AQ: { first: inputA } } } },
+      },
+    });
+    assert.equal(asserted.id, created.id);
+    assert.equal(asserted.getClientExtensionResults().prf?.results, undefined);
+  });
 
   test("hmac-secret-mc emulator create and get results match", () => {
     const emulator = prfEmulator("hmac-secret-mc");

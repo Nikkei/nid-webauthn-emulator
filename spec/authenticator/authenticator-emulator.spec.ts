@@ -514,6 +514,28 @@ describe("hmac-secret extension", () => {
     assert.deepEqual(output2, output1);
   });
 
+  test("CTAP uses distinct stable hmac-secret outputs with and without UV", () => {
+    let verified = false;
+    const authenticator = new AuthenticatorEmulator({
+      hmacSecret: "hmac-secret-mc",
+      userMakeCredentialInteraction: () => ({ options: { up: true, uv: verified } }),
+      userGetAssertionInteraction: () => ({ options: { up: true, uv: verified } }),
+    });
+    const created = makeCredential(authenticator, user, { "hmac-secret": true, "hmac-secret-mc": salt1 });
+    const id = credentialIdOf(created.authData);
+    const evaluate = () => extensionOutput(getAssertion(authenticator, id, { "hmac-secret": salt1 }).authData);
+    const withoutUV = extensionOutput(created.authData);
+    assertUint8Array(withoutUV);
+    assert.deepEqual(evaluate(), withoutUV);
+    verified = true;
+    const withUV = evaluate();
+    assertUint8Array(withUV);
+    assert.notDeepEqual(withUV, withoutUV);
+    assert.deepEqual(evaluate(), withUV);
+    verified = false;
+    assert.deepEqual(evaluate(), withoutUV);
+  });
+
   test("hmac-secret-mc makeCredential produces matching getAssertion output", () => {
     const authenticator = new AuthenticatorEmulator({
       hmacSecret: "hmac-secret-mc",

@@ -21,6 +21,7 @@ import { validatedAcceptedCredentials } from "./signal-validation";
 import {
   type AttestationObject,
   type AttestedCredentialData,
+  type AuthenticatorData,
   type CollectedClientData,
   packAttestationObject,
   packAuthenticatorData,
@@ -124,10 +125,14 @@ export class WebAuthnEmulator {
     return response.toJSON();
   }
 
-  public getAuthenticatorInfo(): AuthenticatorInfo {
-    const authenticatorInfo = this.handleAuthenticatorCall(() =>
+  private getCtapInfo() {
+    return this.handleAuthenticatorCall(() =>
       unpackGetInfoResponse(this.sendCommand({ command: CTAP_COMMAND.authenticatorGetInfo })),
     );
+  }
+
+  public getAuthenticatorInfo(): AuthenticatorInfo {
+    const authenticatorInfo = this.getCtapInfo();
     return {
       version: authenticatorInfo.versions.join(", "),
       aaguid: EncodeUtils.encodeBase64Url(authenticatorInfo.aaguid),
@@ -236,13 +241,22 @@ export class WebAuthnEmulator {
     );
   }
 
-  private getAssertion(request: AuthenticatorGetAssertionRequest, prf?: AuthenticationExtensionsPRFInputs) {
+  private getAssertion(
+    request: AuthenticatorGetAssertionRequest,
+    supportsHmacSecret: boolean,
+    prf?: AuthenticationExtensionsPRFInputs,
+  ) {
     const issue = (
       allowList: PublicKeyCredentialDescriptor[] | undefined,
       values?: AuthenticationExtensionsPRFValues,
     ) => {
-      const extensions = values ? { "hmac-secret": prfValuesToSalts(values) } : {};
-      const command = packGetAssertionRequest({ ...request, allowList, extensions });
+      const salts = values && supportsHmacSecret ? prfValuesToSalts(values) : undefined;
+      const command = packGetAssertionRequest({
+        ...request,
+        allowList,
+        options: salts ? { ...request.options, uv: true } : request.options,
+        extensions: salts ? { "hmac-secret": salts } : {},
+      });
       const response = unpackGetAssertionResponse(this.sendCommand(command));
       return { ...response, credential: response.credential ?? (allowList?.length === 1 ? allowList[0] : undefined) };
     };
@@ -291,11 +305,8 @@ export class WebAuthnEmulator {
       crossOrigin: false,
     };
 
-    const userVerification = selectUserVerification(
-      publicKey.userVerification,
-      this.getAuthenticatorInfo().options.uv,
-      "NotAllowedError",
-    );
+    const info = this.getCtapInfo();
+    const userVerification = selectUserVerification(publicKey.userVerification, info.options?.uv, "NotAllowedError");
     const authenticatorResponse = this.handleAuthenticatorCall(() =>
       this.getAssertion(
         {
@@ -304,6 +315,7 @@ export class WebAuthnEmulator {
           allowList: publicKey.allowCredentials,
           options: toFido2RequestOptions(userVerification),
         },
+        info.extensions?.includes("hmac-secret") === true,
         publicKey.extensions?.prf,
       ),
     );
@@ -330,8 +342,7 @@ export class WebAuthnEmulator {
         const results: AuthenticationExtensionsClientOutputs = {
           credProps: { rk: authenticatorResponse.user !== undefined },
         };
-        const extensions = authData.extensions as { "hmac-secret"?: Uint8Array<ArrayBuffer> | boolean } | undefined;
-        const hmacOutput = extensions?.["hmac-secret"];
+        const hmacOutput = hmacSecretOutput(authData);
         if (hmacOutput instanceof Uint8Array) {
           results.prf = { results: hmacSecretToPrfResults(hmacOutput) };
         }
@@ -367,18 +378,19 @@ export class WebAuthnEmulator {
     if (prf?.evalByCredential !== undefined) {
       throw new DOMException("prf.evalByCredential is not supported during credential creation", "NotSupportedError");
     }
+    const info = this.getCtapInfo();
     const requestExtensions: Record<string, unknown> = {};
-    if (prf) {
-      requestExtensions["hmac-secret"] = true;
-      if (prf.eval) {
-        requestExtensions["hmac-secret-mc"] = prfValuesToSalts(prf.eval);
-      }
-    }
+    const prfValues = info.extensions?.includes("hmac-secret-mc") ? prf?.eval : undefined;
+    if (prf && info.extensions?.includes("hmac-secret")) requestExtensions["hmac-secret"] = true;
+    if (prfValues) requestExtensions["hmac-secret-mc"] = prfValuesToSalts(prfValues);
 
-    const capabilities = this.getAuthenticatorInfo().options;
-    const supportsResidentKey = capabilities.rk === true;
+    const supportsResidentKey = info.options?.rk === true;
     const selection = options.publicKey.authenticatorSelection;
-    const userVerification = selectUserVerification(selection?.userVerification, capabilities.uv, "ConstraintError");
+    const userVerification = selectUserVerification(
+      prfValues ? "required" : selection?.userVerification,
+      info.options?.uv,
+      "ConstraintError",
+    );
     const authenticatorRequest = packMakeCredentialRequest({
       clientDataHash: EncodeUtils.bufferSourceToUint8Array(
         new Uint8Array(createHash("sha256").update(clientDataJSON).digest()),
@@ -424,8 +436,7 @@ export class WebAuthnEmulator {
       getClientExtensionResults: () => {
         const results: AuthenticationExtensionsClientOutputs = { credProps: { rk: supportsResidentKey } };
         if (prf) {
-          const extensions = authData.extensions as { "hmac-secret"?: Uint8Array<ArrayBuffer> | boolean } | undefined;
-          const hmacOutput = extensions?.["hmac-secret"];
+          const hmacOutput = hmacSecretOutput(authData);
           if (hmacOutput instanceof Uint8Array) {
             results.prf = { enabled: true, results: hmacSecretToPrfResults(hmacOutput) };
           } else {
@@ -452,9 +463,13 @@ function selectUserVerification(
   return "discouraged";
 }
 
+function hmacSecretOutput(data: AuthenticatorData) {
+  return (data.extensions as { "hmac-secret"?: Uint8Array<ArrayBuffer> | boolean } | undefined)?.["hmac-secret"];
+}
+
 function readVerifiedAuthData(bytes: Uint8Array<ArrayBuffer>, userVerification: UserVerificationRequirement) {
   const data = unpackAuthenticatorData(bytes);
-  if (userVerification === "required" && !data.flags.userVerified) {
+  if (!data.flags.userVerified && (userVerification === "required" || hmacSecretOutput(data) instanceof Uint8Array)) {
     throw new DOMException("Authenticator did not verify the user", "NotAllowedError");
   }
   return data;

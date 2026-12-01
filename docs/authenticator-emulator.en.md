@@ -43,7 +43,7 @@ A class that emulates the main functionality of an Authenticator based on the CT
 The emulator implements the CTAP2 `hmac-secret` extension, which backs the WebAuthn PRF extension. It is selected with the `hmacSecret` parameter and defaults to `"none"`:
 
 - **`"none"`**: the extension is neither advertised by `authenticatorGetInfo` nor processed.
-- **`"hmac-secret"`**: advertised by `authenticatorGetInfo`. At `authenticatorMakeCredential` the authenticator generates a 32-byte secret (`CredRandom`) and stores it with the credential. At `authenticatorGetAssertion` it returns `HMAC-SHA-256(CredRandom, salt)` for each requested salt (32 byte input for one salt, 64 for two).
+- **`"hmac-secret"`** generates a 32-byte per-credential secret at registration. Assertions use HMAC-SHA-256 with distinct keys for verified and unverified operations. WebAuthn PRF evaluation requires user verification.
 - **`"hmac-secret-mc"`**: additionally advertises `hmac-secret-mc` and evaluates salts supplied at `authenticatorMakeCredential` (CTAP 2.2) in addition to `authenticatorGetAssertion`.
 
 `CredRandom` is persisted with the credential so that assertions reproduce the same outputs for the same salts across emulator instances.
