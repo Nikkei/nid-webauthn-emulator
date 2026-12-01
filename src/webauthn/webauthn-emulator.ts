@@ -459,9 +459,6 @@ export class WebAuthnEmulator {
 // A PRF input maps to a CTAP hmac-secret salt as SHA-256("WebAuthn PRF" || 0x00 || input).
 function prfInputToSalt(input: BufferSource): Uint8Array<ArrayBuffer> {
   const inputBytes = EncodeUtils.bufferSourceToUint8Array(input);
-  if (inputBytes.length === 0) {
-    throw new TypeError("PRF eval input must not be empty");
-  }
   const data = new Uint8Array(PRF_SALT_PREFIX.length + 1 + inputBytes.length);
   data.set(PRF_SALT_PREFIX, 0);
   data.set(inputBytes, PRF_SALT_PREFIX.length + 1);

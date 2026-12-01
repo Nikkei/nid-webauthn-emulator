@@ -1218,6 +1218,34 @@ describe("WebAuthnEmulator PRF extension", () => {
     assert.deepEqual(prfResults(both), both.id === idAB64 ? resultsA : resultsB);
   });
 
+  test("empty PRF inputs work for both selected and unknown credentials", () => {
+    const emulator = prfEmulator("hmac-secret-mc");
+    const empty = new Uint8Array(0);
+    const created = createCredential(emulator, { prf: { eval: { first: empty, second: empty } } });
+    const result = prfResults(created);
+    assert.deepEqual(result.second, result.first);
+    const fallback = { first: inputA };
+    const expected = prfResults(assertCredential(emulator, created.rawId, { prf: { eval: fallback } }));
+    assert.notDeepEqual(expected.first, result.first);
+    const unknown = Uint8Array.of(42);
+    const assertion = emulator.get(rpOrigin, {
+      publicKey: {
+        rpId,
+        challenge,
+        allowCredentials: [unknown, created.rawId].map((id) => ({ type: "public-key", id })),
+        extensions: {
+          prf: { evalByCredential: { [EncodeUtils.encodeBase64Url(unknown)]: { first: empty } }, eval: fallback },
+        },
+      },
+    });
+    assert.equal(assertion.id, created.id);
+    assert.deepEqual(prfResults(assertion), expected);
+    assert.deepEqual(
+      prfResults(assertCredential(emulator, created.rawId, { prf: { eval: { first: empty } } })).first,
+      result.first,
+    );
+  });
+
   test("multiple allowed credentials use the selected credential's inputs or the default", () => {
     const emulator = prfEmulator("hmac-secret-mc");
     const specific = { first: inputB, second: inputA };
