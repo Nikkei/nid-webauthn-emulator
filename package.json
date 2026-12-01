@@ -23,6 +23,9 @@
     "build": "tsc"
   },
   "main": "dist/src/index.js",
+  "bin": {
+    "nid-webauthn-usb": "dist/src/usb/cli.js"
+  },
   "types": "dist/src/index.d.ts",
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
