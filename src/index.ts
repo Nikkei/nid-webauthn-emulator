@@ -2,6 +2,8 @@ import {
   HookWebAuthnApis,
   WebAuthnEmulatorCreate,
   WebAuthnEmulatorGet,
+  WebAuthnEmulatorSignalAllAcceptedCredentials,
+  WebAuthnEmulatorSignalCurrentUserDetails,
   WebAuthnEmulatorSignalUnknownCredential,
 } from "./test-utils/browser-injection";
 import { WebAuthnEmulator } from "./webauthn/webauthn-emulator";
@@ -23,6 +25,8 @@ export * from "./webauthn/webauthn-verifier";
 export const BrowserInjection = {
   WebAuthnEmulatorGet,
   WebAuthnEmulatorCreate,
+  WebAuthnEmulatorSignalAllAcceptedCredentials,
+  WebAuthnEmulatorSignalCurrentUserDetails,
   WebAuthnEmulatorSignalUnknownCredential,
   HookWebAuthnApis,
 };

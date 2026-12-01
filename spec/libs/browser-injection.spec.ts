@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { AuthenticatorEmulator } from "../../src/authenticator/authenticator-emulator";
+import { AuthenticatorEmulator, BrowserInjection } from "../../src";
 import EncodeUtils from "../../src/libs/encode-utils";
 import { HookWebAuthnApis } from "../../src/test-utils/browser-injection";
 import { WebAuthnEmulator } from "../../src/webauthn/webauthn-emulator";
@@ -43,14 +43,14 @@ describe("Browser Injection Test", () => {
   test("reports signal capabilities when their bridges are available", async () => {
     const window = {
       navigator: { credentials: { create: undefined, get: undefined } },
-      webAuthnEmulatorSignalUnknownCredential: async () => undefined,
-      webAuthnEmulatorSignalAllAcceptedCredentials: async () => undefined,
-      webAuthnEmulatorSignalCurrentUserDetails: async () => undefined,
+      [BrowserInjection.WebAuthnEmulatorSignalUnknownCredential]: async () => undefined,
+      [BrowserInjection.WebAuthnEmulatorSignalAllAcceptedCredentials]: async () => undefined,
+      [BrowserInjection.WebAuthnEmulatorSignalCurrentUserDetails]: async () => undefined,
     };
     const PublicKeyCredential = {} as Pick<typeof globalThis.PublicKeyCredential, "getClientCapabilities">;
     // biome-ignore lint/security/noGlobalEval: This is a test code.
     eval(HookWebAuthnApis);
-    assert.ok(window.webAuthnEmulatorSignalUnknownCredential);
+    assert.ok(window[BrowserInjection.WebAuthnEmulatorSignalUnknownCredential]);
     const capabilities = await PublicKeyCredential.getClientCapabilities();
     assert.equal(capabilities.signalUnknownCredential, true);
     assert.equal(capabilities.signalAllAcceptedCredentials, true);
