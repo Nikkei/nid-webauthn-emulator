@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { AuthenticatorEmulator } from "../../src/authenticator/authenticator-emulator";
+import { after, afterEach, before, describe, test } from "node:test";
+
 import EncodeUtils from "../../src/libs/encode-utils";
 import { createPasskeysEmulator } from "../../src/test-utils/unit-test";
 import {
@@ -29,20 +29,8 @@ before(() => {
   }
 });
 
-const clearDefaultRepository = () => {
-  const repository = new AuthenticatorEmulator().params.credentialsRepository;
-  repository?.loadCredentials().forEach((credential) => {
-    repository.deleteCredential(credential);
-  });
-};
-
-beforeEach(() => {
-  clearDefaultRepository();
-});
-
 afterEach(() => {
   globalScope.location = originalLocation;
-  clearDefaultRepository();
 });
 
 after(() => {
@@ -52,6 +40,13 @@ after(() => {
 });
 
 describe("createPasskeysEmulator", () => {
+  test("keeps credentials isolated between default authenticators", () => {
+    const first = createPasskeysEmulator();
+    const second = createPasskeysEmulator();
+    first.addPasskey("user");
+    assert.equal(first.instance.authenticator.params.credentialsRepository?.loadCredentials().length, 1);
+    assert.deepEqual(second.instance.authenticator.params.credentialsRepository?.loadCredentials(), []);
+  });
   test("exposes default passkeys-like interfaces", async () => {
     const emulator = createPasskeysEmulator();
 

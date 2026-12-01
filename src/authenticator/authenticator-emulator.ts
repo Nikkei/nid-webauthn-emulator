@@ -116,7 +116,6 @@ export class AuthenticatorEmulator {
     options: { uv: true, up: true },
   });
 
-  private static readonly DEFAULT_CREDENTIALS_REPOSITORY = new PasskeysCredentialsMemoryRepository();
   private static readonly DEFAULT_STATELESS = false;
   private static readonly DEFAULT_HMAC_SECRET: HmacSecretMode = "none";
   public params: AuthenticatorParameters;
@@ -136,7 +135,7 @@ export class AuthenticatorEmulator {
         params.userGetAssertionInteraction ?? AuthenticatorEmulator.DEFAULT_GET_ASSERTION_INTERACTION,
       credentialsRepository: params.stateless
         ? undefined
-        : (params.credentialsRepository ?? AuthenticatorEmulator.DEFAULT_CREDENTIALS_REPOSITORY),
+        : (params.credentialsRepository ?? new PasskeysCredentialsMemoryRepository()),
       stateless: params.stateless ?? AuthenticatorEmulator.DEFAULT_STATELESS,
       hmacSecret: params.hmacSecret ?? AuthenticatorEmulator.DEFAULT_HMAC_SECRET,
       ...getBackupFlags({
