@@ -370,9 +370,11 @@ export class AuthenticatorEmulator {
     }
 
     // Algorithm selection
-    const allowAlgSet = new Set(request.pubKeyCredParams.map((param) => param.alg));
-    const alg = this.params.algorithmIdentifiers.find((alg) => allowAlgSet.has(COSEAlgorithmIdentifier[alg]));
-    if (!alg) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM);
+    const supported = this.params.algorithmIdentifiers.map((name) => COSEAlgorithmIdentifier[name]);
+    const preferred = request.pubKeyCredParams.find(
+      ({ type, alg }) => type === "public-key" && supported.includes(alg),
+    );
+    if (!preferred) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM);
 
     // User operation
     const flags = this.verificationFlags(this.params.userMakeCredentialInteraction(request.user, request.options));
@@ -385,7 +387,7 @@ export class AuthenticatorEmulator {
     const credential = makeCredential(
       this.params.aaguid,
       rpId,
-      alg,
+      preferred.alg,
       this.params.transports,
       flags,
       this.params,
@@ -641,7 +643,7 @@ function getAssertionHmacSecret(
 function makeCredential(
   aaguid: Uint8Array<ArrayBuffer>,
   rpId: RpId,
-  alg: keyof typeof COSEAlgorithmIdentifier,
+  alg: number,
   transports: AuthenticatorTransport[],
   verificationFlags: AuthenticatorParameters["verifications"],
   backupFlags: BackupFlags,
@@ -651,13 +653,13 @@ function makeCredential(
   extensions: object | undefined,
 ): PasskeyCredential {
   const backup = getBackupFlags(backupFlags);
-  const generatekeyPair = (alg: keyof typeof COSEAlgorithmIdentifier) => {
-    if (alg === "RS256") return generateKeyPairSync("rsa", { modulusLength: 2048 });
-    if (alg === "EdDSA") return generateKeyPairSync("ed25519");
+  const generateKeyPair = (alg: number) => {
+    if (alg === COSEAlgorithmIdentifier.RS256) return generateKeyPairSync("rsa", { modulusLength: 2048 });
+    if (alg === COSEAlgorithmIdentifier.EdDSA) return generateKeyPairSync("ed25519");
     return generateKeyPairSync("ec", { namedCurve: "P-256" });
   };
 
-  const keyPair = generatekeyPair(alg);
+  const keyPair = generateKeyPair(alg);
   const privateKey = new Uint8Array(keyPair.privateKey.export({ format: "der", type: "pkcs8" }));
   const credentialId = statelessKey
     ? wrapStatelessCredential(

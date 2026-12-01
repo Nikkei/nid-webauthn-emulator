@@ -219,6 +219,22 @@ describe("WebAuthnEmulator Registration Passkeys Test", () => {
     }
   });
 
+  test("honors RP algorithm order and uses ES256 and RS256 for an empty list", async () => {
+    const server = new WebAuthnTestServer();
+    const options = await server.getRegistrationOptions(user);
+    const create = (algs: number[], authenticator = new AuthenticatorEmulator()) =>
+      new WebAuthnEmulator(authenticator).createJSON(server.origin, {
+        ...options,
+        pubKeyCredParams: algs.map((alg) => ({ type: "public-key", alg })),
+      }).response.publicKeyAlgorithm;
+    assert.equal(create([99, -8, -7]), -8);
+    assert.equal(create([]), -7);
+    assert.equal(create([], new AuthenticatorEmulator({ algorithmIdentifiers: ["RS256"] })), -257);
+    assert.throws(() => create([], new AuthenticatorEmulator({ algorithmIdentifiers: ["EdDSA"] })), {
+      name: "NotSupportedError",
+    });
+  });
+
   test("Invalid algorithm _ CTAP Error", async () => {
     const emulator = new WebAuthnEmulator();
     const testServer = new WebAuthnTestServer();

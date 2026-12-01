@@ -383,7 +383,12 @@ export class WebAuthnEmulator {
       ),
       rp: { name: options.publicKey.rp.name, id: rpId.value },
       user: options.publicKey.user,
-      pubKeyCredParams: options.publicKey.pubKeyCredParams,
+      pubKeyCredParams: options.publicKey.pubKeyCredParams.length
+        ? options.publicKey.pubKeyCredParams
+        : [
+            { type: "public-key", alg: -7 },
+            { type: "public-key", alg: -257 },
+          ],
       excludeList: options.publicKey.excludeCredentials,
       extensions: requestExtensions,
       options: toFido2CreateOptions(options.publicKey.authenticatorSelection),
