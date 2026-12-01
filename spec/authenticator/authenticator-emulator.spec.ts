@@ -349,11 +349,27 @@ describe("Authenticator Credential Management Tests", () => {
 
     test("deleteCredential without credentialId throws invalid parameter", () => {
       const authenticator = new AuthenticatorEmulator();
-      const req = packCredentialManagementRequest({ subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential });
+      const req = packCredentialManagementRequest({
+        subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
+        subCommandParams: { rpId: rpId1 },
+      });
       assert.throws(
         () => authenticator.command(req),
         new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER),
       );
+    });
+
+    test("deleteCredential requires the RP ID", () => {
+      const credentials = repository.loadCredentials();
+      const req = packCredentialManagementRequest({
+        subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
+        subCommandParams: { credentialId: credentials[0].publicKeyCredentialSource.id },
+      });
+      assert.throws(
+        () => authenticator.command(req),
+        new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP1_ERR_INVALID_PARAMETER),
+      );
+      assert.deepEqual(repository.loadCredentials(), credentials);
     });
 
     test("deleteCredential for non-existent id throws no credentials", () => {
@@ -361,7 +377,7 @@ describe("Authenticator Credential Management Tests", () => {
       const credentialId = EncodeUtils.strToUint8Array("non-existent-id");
       const req = packCredentialManagementRequest({
         subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.deleteCredential,
-        subCommandParams: { credentialId },
+        subCommandParams: { credentialId, rpId: rpId1 },
       });
       assert.throws(
         () => authenticator.command(req),

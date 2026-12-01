@@ -430,6 +430,11 @@ describe("WebAuthnEmulator signalUnknownCredential Test", () => {
     const credentialsBefore = repository.loadCredentials();
     assert.equal(credentialsBefore.length, 1);
 
+    assert.throws(() => emulator.signalUnknownCredential({ rpId: "other.example", credentialId: credential.id }), {
+      name: "NotAllowedError",
+    });
+    assert.deepEqual(repository.loadCredentials(), credentialsBefore);
+
     // Signal unknown credential
     emulator.signalUnknownCredential({
       rpId: TEST_RP_ORIGIN.replace("https://", ""),

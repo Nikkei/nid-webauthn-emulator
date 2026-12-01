@@ -51,6 +51,7 @@ The emulator implements the CTAP2 `hmac-secret` extension, which backs the WebAu
 ## Security Considerations
 
 - Exclude list and allow list processing: Performs appropriate credential filtering during credential creation and authentication.
+- The emulator's `deleteCredential` subcommand requires both `subCommandParams.rpId` and `subCommandParams.credentialId`. It removes a credential only when both match the stored record.
 - Signature counter management: Increases the signature counter with each authentication to prevent replay attacks.
 
 ## Error Handling
