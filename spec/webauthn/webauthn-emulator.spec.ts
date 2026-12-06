@@ -572,6 +572,24 @@ describe("WebAuthnEmulator Authentication Passkeys Test", () => {
     });
   }
 
+  test("uses the stored COSE algorithm despite unrelated repository metadata", async () => {
+    class RepositoryWithMetadata extends PasskeysCredentialsMemoryRepository {
+      override loadCredentials() {
+        return super.loadCredentials().map((credential) => ({ ...credential, algorithm: undefined }));
+      }
+    }
+    const emulator = new WebAuthnEmulator(
+      new AuthenticatorEmulator({ credentialsRepository: new RepositoryWithMetadata() }),
+    );
+    const server = new WebAuthnTestServer();
+    const options = await server.getRegistrationOptions(user);
+    options.pubKeyCredParams = [{ type: "public-key", alg: -259 }];
+    const registration = emulator.createJSON(server.origin, options);
+    await server.getRegistrationVerification(user, registration);
+    const assertion = emulator.getJSON(server.origin, await server.getAuthenticationOptions());
+    await server.getAuthenticationVerification(assertion);
+  });
+
   test("authenticates a stored RS256 credential without algorithm metadata", async () => {
     const repository = new PasskeysCredentialsMemoryRepository();
     const emulator = new WebAuthnEmulator(new AuthenticatorEmulator({ credentialsRepository: repository }));

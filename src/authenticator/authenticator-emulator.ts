@@ -67,7 +67,7 @@ export type PasskeyCredential = {
   readonly user: PublicKeyCredentialUserEntity | undefined;
 };
 
-type StatelessCredential = PasskeyCredential & { readonly algorithm: number | undefined };
+type AssertionCredential = { credential: PasskeyCredential; algorithm: SupportedAlgorithm | undefined };
 
 export type HmacSecretMode = "none" | "hmac-secret" | "hmac-secret-mc";
 
@@ -272,7 +272,7 @@ export class AuthenticatorEmulator {
     return {
       user: credential.user,
       credentialID: EncodeUtils.bufferSourceToUint8Array(credential.publicKeyCredentialDescriptor.id),
-      publicKey: credential.authenticatorData.attestedCredentialData?.credentialPublicKey.toDer(),
+      publicKey: credential.authenticatorData.attestedCredentialData?.credentialPublicKey,
     };
   }
 
@@ -449,10 +449,16 @@ export class AuthenticatorEmulator {
 
     // Allow list
     const credentials = repository
-      ? getCredentials(rpId, allowList, repository)
+      ? getCredentials(rpId, allowList, repository).map<AssertionCredential>((credential) => ({
+          credential,
+          algorithm: credential.authenticatorData.attestedCredentialData?.credentialPublicKey.alg,
+        }))
       : getCredentialsStateless(rpId, allowList, AuthenticatorEmulator.ENCRYPT_KEY);
     if (credentials.length === 0) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_NO_CREDENTIALS);
-    const credential = credentials[credentials.length - 1];
+    const { credential, algorithm } = credentials[credentials.length - 1];
+    if (repository && algorithm === undefined) {
+      throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM);
+    }
 
     // User operation
     const flags = this.verificationFlags(
@@ -476,6 +482,7 @@ export class AuthenticatorEmulator {
       request.clientDataHash,
       newSignCount,
       credential,
+      algorithm,
       flags,
       extensions,
     );
@@ -507,7 +514,7 @@ function getCredentialsStateless(
   rpId: RpId,
   allowCredentials: PublicKeyCredentialDescriptor[],
   key: Uint8Array<ArrayBuffer>,
-): StatelessCredential[] {
+): AssertionCredential[] {
   const rpIdHash = rpId.hash;
   return allowCredentials.flatMap((descriptor) => {
     const id = EncodeUtils.bufferSourceToUint8Array(descriptor.id);
@@ -540,11 +547,13 @@ function getCredentialsStateless(
     };
 
     return {
-      publicKeyCredentialDescriptor: descriptor,
       algorithm,
-      publicKeyCredentialSource,
-      authenticatorData: authData,
-      user: undefined,
+      credential: {
+        publicKeyCredentialDescriptor: descriptor,
+        publicKeyCredentialSource,
+        authenticatorData: authData,
+        user: undefined,
+      },
     };
   });
 }
@@ -591,7 +600,8 @@ function getAssertion(
   rpIdHash: Uint8Array<ArrayBuffer>,
   clientDataHash: Uint8Array<ArrayBuffer>,
   newSignCounter: number,
-  credential: PasskeyDiscoverableCredential | StatelessCredential,
+  credential: PasskeyCredential,
+  algorithm: SupportedAlgorithm | undefined,
   verificationFlags: AuthenticatorParameters["verifications"],
   extensions: object | undefined,
 ): { authData: Uint8Array<ArrayBuffer>; signature: Uint8Array<ArrayBuffer> } {
@@ -617,14 +627,9 @@ function getAssertion(
     key: credential.publicKeyCredentialSource.privateKey as Buffer,
   });
 
-  const algorithm =
-    "algorithm" in credential
-      ? credential.algorithm
-      : credential.authenticatorData.attestedCredentialData?.credentialPublicKey.alg;
   // Older stateless IDs omit the algorithm. They used Node's default digest except for P-384.
   const legacyDigest = privateKey.asymmetricKeyDetails?.namedCurve === "secp384r1" ? "sha384" : null;
-  const digests: Readonly<Partial<Record<number, string | null>>> = signatureDigests;
-  const digest = algorithm === undefined ? legacyDigest : digests[algorithm];
+  const digest = algorithm === undefined ? legacyDigest : signatureDigests[algorithm];
   if (digest === undefined) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM);
   const signature = EncodeUtils.bufferSourceToUint8Array(
     new Uint8Array(sign(digest, new Uint8Array(payload), privateKey)),

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { describe, test } from "node:test";
 import {
   type AuthenticatorCredentialManagementRequest,
@@ -26,6 +27,9 @@ import {
   unpackMakeCredentialResponse,
   unpackRequest,
 } from "../../src/authenticator/ctap-model";
+
+import EncodeUtils from "../../src/libs/encode-utils";
+import { CoseKey } from "../../src/webauthn/cose-key";
 
 describe("CTAP Model Test", () => {
   test("MakeCredentialRequest CTAP Object pack and unpack", async () => {
@@ -157,6 +161,8 @@ describe("CTAP Model Test", () => {
   test("credential management response optional binary fields handled when absent/present", () => {
     // Absent case
     const packedAbsent = packCredentialManagementResponse({});
+    assert.ok(packedAbsent.data);
+    assert.ok(!EncodeUtils.decodeCbor<Map<number, unknown>>(packedAbsent.data, { mapType: "map" }).has(0x08));
     const absent = unpackCredentialManagementResponse(packedAbsent);
     assert.equal(absent.credentialID, undefined);
     assert.equal(absent.publicKey, undefined);
@@ -165,9 +171,10 @@ describe("CTAP Model Test", () => {
 
     // Present case
     const bin = new Uint8Array([1, 2, 3]);
+    const key = CoseKey.fromKeyObject(generateKeyPairSync("ed25519").publicKey, -8);
     const packedPresent = packCredentialManagementResponse({
       credentialID: bin,
-      publicKey: bin,
+      publicKey: key,
       rpIDHash: bin,
       largeBlobKey: bin,
     });
@@ -178,7 +185,7 @@ describe("CTAP Model Test", () => {
     assert.notEqual(present.largeBlobKey, undefined);
     if (present.credentialID && present.publicKey && present.rpIDHash && present.largeBlobKey) {
       assert.deepEqual(Array.from(present.credentialID), [1, 2, 3]);
-      assert.deepEqual(Array.from(present.publicKey), [1, 2, 3]);
+      assert.deepEqual(present.publicKey.toBytes(), key.toBytes());
       assert.deepEqual(Array.from(present.rpIDHash), [1, 2, 3]);
       assert.deepEqual(Array.from(present.largeBlobKey), [1, 2, 3]);
     }
@@ -190,6 +197,18 @@ describe("CTAP Model Test", () => {
       data: new Uint8Array([1, 2, 3]),
     };
     assert.throws(() => unpackCredentialManagementRequest(bad), /CTAP2_ERR_INVALID_CBOR/);
+  });
+
+  test("rejects a DER byte string in credential management field 0x08", () => {
+    const der = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" });
+    assert.throws(
+      () =>
+        unpackCredentialManagementResponse({
+          status: CTAP_STATUS_CODE.CTAP2_OK,
+          data: EncodeUtils.encodeCbor({ 8: der }),
+        }),
+      /CTAP2_ERR_INVALID_CBOR/,
+    );
   });
 
   test("unpackCredentialManagementResponse throws on invalid CBOR", () => {

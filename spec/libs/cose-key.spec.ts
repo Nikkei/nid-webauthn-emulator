@@ -22,7 +22,7 @@ for (const alg of [-7, -8, -257, -35, -36, -258, -259] as const) {
     test("Der format _ serialize and deserialize test", async () => {
       const testCoseKey = getKey();
       const serialized = testCoseKey.toDer();
-      const deserialized = CoseKey.fromDer(serialized, alg);
+      const deserialized = CoseKey.fromDer(serialized, testCoseKey.alg);
       const reSerialized = deserialized.toDer();
 
       assert.deepEqual(testCoseKey.alg, alg);

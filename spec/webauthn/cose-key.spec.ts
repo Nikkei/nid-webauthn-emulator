@@ -65,6 +65,37 @@ describe("COSEKey Tests", () => {
     }
   });
 
+  test("requires consistent JWK type, algorithm and curve", () => {
+    const ec = crypto.generateKeyPairSync("ec", { namedCurve: "P-384" }).publicKey.export({ format: "jwk" });
+    const ed = crypto.generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" });
+    const rsa = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ format: "jwk" });
+    assert.equal(CoseKey.fromJwk({ ...ec, alg: "ES384" }).alg, -35);
+    assert.equal(CoseKey.fromJwk({ ...ed, alg: "EdDSA" }).alg, -8);
+    for (const jwk of [
+      { ...ec, alg: "ES512" },
+      { ...ec, kty: "OKP" },
+      { ...ed, alg: "ES256" },
+      { ...ed, kty: "EC" },
+      { ...rsa, crv: "P-384" },
+      { ...rsa, alg: "ES384" },
+    ])
+      assert.throws(() => CoseKey.fromJwk(jwk));
+  });
+
+  test("rejects COSE keys with mismatched labels or coordinate lengths", () => {
+    const ec = CoseKey.fromKeyObject(crypto.generateKeyPairSync("ec", { namedCurve: "P-384" }).publicKey, -35);
+    const labels = EncodeUtils.decodeCbor<Record<number, unknown>>(ec.toBytes());
+    for (const key of [
+      { ...labels, [-1]: 1 },
+      { ...labels, 1: 3 },
+      { ...labels, [-2]: new Uint8Array(32) },
+      { ...labels, 3: -8 },
+      { ...labels, 1: 1, 3: -8 },
+      { ...labels, 3: -259 },
+    ])
+      assert.throws(() => CoseKey.fromBytes(EncodeUtils.encodeCbor(key)), TypeError);
+  });
+
   test("Ed25519 Key test", () => {
     const keys = crypto.generateKeyPairSync("ed25519");
     const coseKey1 = CoseKey.fromKeyObject(keys.publicKey, -8);
