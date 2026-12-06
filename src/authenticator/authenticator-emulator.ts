@@ -13,7 +13,7 @@ import type {
   PasskeyDiscoverableCredential,
   PasskeysCredentialsRepository,
 } from "../repository/credentials-repository";
-import { CoseKey } from "../webauthn/cose-key";
+import { CoseKey, credentialKeyParameters, type SupportedAlgorithm, signatureDigests } from "../webauthn/cose-key";
 import {
   type AuthenticatorData,
   type PublicKeyCredentialSource,
@@ -52,9 +52,13 @@ type BackupFlags = Pick<AuthenticatorData["flags"], "backupEligibility" | "backu
 
 export const COSEAlgorithmIdentifier = {
   ES256: -7,
+  ES384: -35,
+  ES512: -36,
+  RS384: -258,
+  RS512: -259,
   RS256: -257,
   EdDSA: -8,
-};
+} as const;
 
 export type PasskeyCredential = {
   readonly publicKeyCredentialDescriptor: PublicKeyCredentialDescriptor;
@@ -62,6 +66,8 @@ export type PasskeyCredential = {
   readonly authenticatorData: AuthenticatorData;
   readonly user: PublicKeyCredentialUserEntity | undefined;
 };
+
+type StatelessCredential = PasskeyCredential & { readonly algorithm: number | undefined };
 
 export type HmacSecretMode = "none" | "hmac-secret" | "hmac-secret-mc";
 
@@ -105,7 +111,15 @@ export class AuthenticatorEmulator {
   /** Authenticator Attestation Global Unique Identifier (16byte)  */
   private static readonly DEFAULT_AAGUID = EncodeUtils.strToUint8Array("NID-AUTH-3141592");
   private static readonly DEFAULT_TRANSPORTS: AuthenticatorTransport[] = ["usb"] as const;
-  private static readonly DEFAULT_ALGORITHM_IDENTIFIERS = ["ES256", "RS256", "EdDSA"] as const;
+  private static readonly DEFAULT_ALGORITHM_IDENTIFIERS = [
+    "ES256",
+    "RS256",
+    "EdDSA",
+    "ES384",
+    "ES512",
+    "RS384",
+    "RS512",
+  ] as const;
   private static readonly DEFAULT_SIGN_COUNTER_INCREMENT = 1;
   private static readonly DEFAULT_VERIFICATIONS = { userPresent: true, userVerified: true };
   private static readonly DEFAULT_MAKE_CREDENTIAL_INTERACTION = (user: PublicKeyCredentialUserEntity) => ({
@@ -380,7 +394,7 @@ export class AuthenticatorEmulator {
     }
 
     // Algorithm selection
-    const supported = this.params.algorithmIdentifiers.map((name) => COSEAlgorithmIdentifier[name]);
+    const supported: readonly number[] = this.params.algorithmIdentifiers.map((name) => COSEAlgorithmIdentifier[name]);
     const preferred = request.pubKeyCredParams.find(
       ({ type, alg }) => type === "public-key" && supported.includes(alg),
     );
@@ -400,7 +414,7 @@ export class AuthenticatorEmulator {
     const credential = makeCredential(
       this.params.aaguid,
       rpId,
-      preferred.alg,
+      preferred.alg as SupportedAlgorithm,
       this.params.transports,
       flags,
       this.params,
@@ -461,9 +475,8 @@ export class AuthenticatorEmulator {
       rpId.hash,
       request.clientDataHash,
       newSignCount,
-      credential.publicKeyCredentialSource,
+      credential,
       flags,
-      credential.authenticatorData.flags,
       extensions,
     );
 
@@ -494,14 +507,15 @@ function getCredentialsStateless(
   rpId: RpId,
   allowCredentials: PublicKeyCredentialDescriptor[],
   key: Uint8Array<ArrayBuffer>,
-): PasskeyCredential[] {
+): StatelessCredential[] {
   const rpIdHash = rpId.hash;
   return allowCredentials.flatMap((descriptor) => {
     const id = EncodeUtils.bufferSourceToUint8Array(descriptor.id);
     const payload = unwrapStatelessCredential(key, id, rpIdHash);
     if (!payload) return [];
-    const { privateKey, credRandom, backupEligibility, backupState } = EncodeUtils.decodeCbor<{
+    const { privateKey, algorithm, credRandom, backupEligibility, backupState } = EncodeUtils.decodeCbor<{
       privateKey: Uint8Array<ArrayBuffer> | CompactRsaPrivateKey;
+      algorithm?: SupportedAlgorithm;
       credRandom?: Uint8Array<ArrayBuffer>;
       backupEligibility?: boolean;
       backupState?: boolean;
@@ -527,6 +541,7 @@ function getCredentialsStateless(
 
     return {
       publicKeyCredentialDescriptor: descriptor,
+      algorithm,
       publicKeyCredentialSource,
       authenticatorData: authData,
       user: undefined,
@@ -576,16 +591,15 @@ function getAssertion(
   rpIdHash: Uint8Array<ArrayBuffer>,
   clientDataHash: Uint8Array<ArrayBuffer>,
   newSignCounter: number,
-  credential: PublicKeyCredentialSource,
+  credential: PasskeyDiscoverableCredential | StatelessCredential,
   verificationFlags: AuthenticatorParameters["verifications"],
-  backupFlags: BackupFlags,
   extensions: object | undefined,
 ): { authData: Uint8Array<ArrayBuffer>; signature: Uint8Array<ArrayBuffer> } {
   const authenticatorData = {
     rpIdHash,
     flags: {
       ...verificationFlags,
-      ...getBackupFlags(backupFlags),
+      ...getBackupFlags(credential.authenticatorData.flags),
       attestedCredentialData: false,
       extensionData: Boolean(extensions),
     },
@@ -600,11 +614,20 @@ function getAssertion(
   const privateKey = createPrivateKey({
     format: "der",
     type: "pkcs8",
-    key: credential.privateKey as Buffer,
+    key: credential.publicKeyCredentialSource.privateKey as Buffer,
   });
 
+  const algorithm =
+    "algorithm" in credential
+      ? credential.algorithm
+      : credential.authenticatorData.attestedCredentialData?.credentialPublicKey.alg;
+  // Older stateless IDs omit the algorithm. They used Node's default digest except for P-384.
+  const legacyDigest = privateKey.asymmetricKeyDetails?.namedCurve === "secp384r1" ? "sha384" : null;
+  const digests: Readonly<Partial<Record<number, string | null>>> = signatureDigests;
+  const digest = algorithm === undefined ? legacyDigest : digests[algorithm];
+  if (digest === undefined) throw new AuthenticationEmulatorError(CTAP_STATUS_CODE.CTAP2_ERR_UNSUPPORTED_ALGORITHM);
   const signature = EncodeUtils.bufferSourceToUint8Array(
-    new Uint8Array(sign(null, new Uint8Array(payload), privateKey)),
+    new Uint8Array(sign(digest, new Uint8Array(payload), privateKey)),
   );
   return { authData: packAuthenticatorData(authenticatorData), signature };
 }
@@ -673,7 +696,7 @@ function getAssertionHmacSecret(
 function makeCredential(
   aaguid: Uint8Array<ArrayBuffer>,
   rpId: RpId,
-  alg: number,
+  alg: SupportedAlgorithm,
   transports: AuthenticatorTransport[],
   verificationFlags: AuthenticatorParameters["verifications"],
   backupFlags: BackupFlags,
@@ -683,19 +706,26 @@ function makeCredential(
   extensions: object | undefined,
 ): PasskeyCredential {
   const backup = getBackupFlags(backupFlags);
-  const generateKeyPair = (alg: number) => {
-    if (alg === COSEAlgorithmIdentifier.RS256) return generateKeyPairSync("rsa", { modulusLength: 2048 });
-    if (alg === COSEAlgorithmIdentifier.EdDSA) return generateKeyPairSync("ed25519");
-    return generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const parameters = credentialKeyParameters[alg];
+  const generateKeyPair = () => {
+    switch (parameters.type) {
+      case "rsa":
+        return generateKeyPairSync("rsa", { modulusLength: 2048 });
+      case "ed25519":
+        return generateKeyPairSync("ed25519");
+      case "ec":
+        return generateKeyPairSync("ec", { namedCurve: parameters.curve.name });
+    }
   };
 
-  const keyPair = generateKeyPair(alg);
+  const keyPair = generateKeyPair();
   const privateKey = new Uint8Array(keyPair.privateKey.export({ format: "der", type: "pkcs8" }));
   const credentialId = statelessKey
     ? wrapStatelessCredential(
         statelessKey,
         EncodeUtils.encodeCbor({
-          privateKey: alg === COSEAlgorithmIdentifier.RS256 ? compactRsaPrivateKey(keyPair.privateKey) : privateKey,
+          algorithm: alg,
+          privateKey: parameters.type === "rsa" ? compactRsaPrivateKey(keyPair.privateKey) : privateKey,
           ...backup,
           ...(credRandom ? { credRandom } : {}),
         }),
@@ -730,7 +760,7 @@ function makeCredential(
     attestedCredentialData: {
       aaguid,
       credentialId,
-      credentialPublicKey: CoseKey.fromKeyObject(keyPair.publicKey),
+      credentialPublicKey: CoseKey.fromKeyObject(keyPair.publicKey, alg),
     },
     extensions,
   };

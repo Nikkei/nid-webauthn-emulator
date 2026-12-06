@@ -10,7 +10,7 @@ import type { PasskeysApiClient, PasskeysUser } from "../integration/passkeys-ap
 export const TEST_RP_ORIGIN = "https://test-rp.com";
 export const TEST_RP_ID = "test-rp.com";
 
-/** In-memory test RP, limited to the emulator's none attestation and ES256/EdDSA/RS256 keys. */
+/** In-memory test RP, limited to the emulator's none attestation and supported credential keys. */
 export class WebAuthnTestServer implements PasskeysApiClient {
   // Tests intentionally reuse options to exercise multiple responses to the same challenge.
   private registrationChallenges = new Map<string, string>();
@@ -29,7 +29,7 @@ export class WebAuthnTestServer implements PasskeysApiClient {
       challenge,
       rp: { name: "Test RP", id: this.rpID },
       user: { id: randomBytes(32).toString("base64url"), name: user.username, displayName: "" },
-      pubKeyCredParams: [-8, -7, -257].map((alg) => ({ type: "public-key", alg })),
+      pubKeyCredParams: [-8, -7, -257, -35, -36, -258, -259].map((alg) => ({ type: "public-key", alg })),
       timeout: 60_000,
       attestation: "none",
       excludeCredentials: this.credentialDescriptors(),
@@ -51,7 +51,7 @@ export class WebAuthnTestServer implements PasskeysApiClient {
       expectedOrigin: this.origin,
       expectedRPID: this.rpID,
       expectedChallenge,
-      supportedAlgorithmIDs: [-8, -7, -257],
+      supportedAlgorithmIDs: [-8, -7, -257, -35, -36, -258, -259],
     });
     this.credentials.set(credential.id, credential);
   }

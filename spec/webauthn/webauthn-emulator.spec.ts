@@ -18,6 +18,7 @@ import WebAuthnEmulator, {
   parseCreationOptionsFromJSON,
   parseRequestOptionsFromJSON,
   type RequestPublicKeyCredential,
+  serializeCredential,
   toPublicKeyCredentialDescriptorJSON,
   unpackAuthenticatorData,
   type VerifiedCredential,
@@ -544,29 +545,46 @@ describe("WebAuthnEmulator Authentication Passkeys Test", () => {
     await server.getAuthenticationVerification(assertion);
   });
 
-  test("stateless RS256 fits in a credential ID and verifies across authenticator instances", async () => {
-    const config = {
-      stateless: true,
-      hmacSecret: "hmac-secret-mc" as const,
-      backupEligibility: true,
-      backupState: true,
-    };
+  for (const alg of [-257, -258, -259, -36]) {
+    test(`stateless ${alg} fits in a credential ID and verifies across authenticator instances`, async () => {
+      const config = {
+        stateless: true,
+        hmacSecret: "hmac-secret-mc" as const,
+        backupEligibility: true,
+        backupState: true,
+      };
+      const server = new WebAuthnTestServer();
+      const options = await server.getRegistrationOptions(user);
+      const extensions = { prf: { eval: { first: "AQID" } } };
+      const registration = new WebAuthnEmulator(new AuthenticatorEmulator(config)).createJSON(server.origin, {
+        ...options,
+        pubKeyCredParams: [{ type: "public-key", alg }],
+        extensions,
+      });
+      assert.ok(Buffer.from(registration.id, "base64url").length <= 1023);
+      assert.equal(registration.response.publicKeyAlgorithm, alg);
+      await server.getRegistrationVerification(user, registration);
+      const reader = new WebAuthnEmulator(new AuthenticatorEmulator(config));
+      const assertion = reader.getJSON(server.origin, { ...(await server.getAuthenticationOptions()), extensions });
+      await server.getAuthenticationVerification(assertion);
+      assert.ok(registration.clientExtensionResults.prf?.results);
+      assert.deepEqual(assertion.clientExtensionResults.prf?.results, registration.clientExtensionResults.prf.results);
+    });
+  }
+
+  test("authenticates a stored RS256 credential without algorithm metadata", async () => {
+    const repository = new PasskeysCredentialsMemoryRepository();
+    const emulator = new WebAuthnEmulator(new AuthenticatorEmulator({ credentialsRepository: repository }));
     const server = new WebAuthnTestServer();
     const options = await server.getRegistrationOptions(user);
-    const extensions = { prf: { eval: { first: "AQID" } } };
-    const registration = new WebAuthnEmulator(new AuthenticatorEmulator(config)).createJSON(server.origin, {
-      ...options,
-      pubKeyCredParams: [{ type: "public-key", alg: -257 }],
-      extensions,
-    });
-    assert.ok(Buffer.from(registration.id, "base64url").length <= 1023);
-    assert.equal(registration.response.publicKeyAlgorithm, -257);
+    options.pubKeyCredParams = [{ type: "public-key", alg: -257 }];
+    const registration = emulator.createJSON(server.origin, options);
     await server.getRegistrationVerification(user, registration);
-    const reader = new WebAuthnEmulator(new AuthenticatorEmulator(config));
-    const assertion = reader.getJSON(server.origin, { ...(await server.getAuthenticationOptions()), extensions });
+    const [credential] = repository.loadCredentials();
+    assert.equal(credential.authenticatorData.attestedCredentialData?.credentialPublicKey.alg, -257);
+    assert.ok(!Object.hasOwn(JSON.parse(serializeCredential(credential)).publicKeyCredentialSource, "algorithm"));
+    const assertion = emulator.getJSON(server.origin, await server.getAuthenticationOptions());
     await server.getAuthenticationVerification(assertion);
-    assert.ok(registration.clientExtensionResults.prf?.results);
-    assert.deepEqual(assertion.clientExtensionResults.prf?.results, registration.clientExtensionResults.prf.results);
   });
 
   test("Stateless Authenticator Test _ OK", async () => {
