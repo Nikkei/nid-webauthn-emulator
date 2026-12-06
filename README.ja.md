@@ -45,7 +45,7 @@ emulator.getJSON(origin, requestOptionsJSON);
 `WebAuthnEmulator` クラスは標準で下記の FIDO2/CTAP Authenticator をエミュレートします。
 
 - 自動で User Verification を行います (`uv` フラグを立てます)
-- ES256, RS256, EdDSA のアルゴリズムをサポートします
+- ES256, ES384, ES512, RS256, RS384, RS512, EdDSA のアルゴリズムをサポートします
 - USB 接続の CTAP2 デバイスをエミュレートします
 - AAGUID は `NID-AUTH-3141592` です
 - 認証時には Sign Counter を `1` インクリメントさせます
@@ -149,7 +149,7 @@ credential.backupState = authentication.backupState;
 対応範囲と検証方針は以下のとおりです。
 
 - 登録は `none` attestationのみ対応し、attestation statementは空を要求します。credential IDの長さは1〜1023バイトです。
-- 対応鍵はES256（P-256、署名はDER形式）、EdDSA（Ed25519）、RS256（2048ビット以上のRSA鍵）です。`supportedAlgorithmIDs` には登録時の `pubKeyCredParams` で提示したアルゴリズムを渡します。省略時はこの3種類を許可します。
+- 対応鍵はES256（P-256、署名はDER形式）、ES384（P-384、SHA-384、DER形式）、ES512（P-521、SHA-512、DER形式）、EdDSA（Ed25519）、RS256・RS384・RS512（2048ビット以上のRSA鍵）です。`supportedAlgorithmIDs` には登録時の `pubKeyCredParams` で提示したアルゴリズムを渡します。省略時はこの7種類を許可します。
 - UP（ユーザー操作）は常に必須です。`requireUserVerification` は両関数でデフォルト `true`、UVを任意にする場合は `false` を指定します。署名対象の変更や署名検証の省略は行いません。
 - カウンターは保存値・受信値が両方0の場合を除き、増加を要求します。バックアップ可否（BE）の変化は拒否し、バックアップ状態（BS）の変化は許可します。
 - 認証器の拡張データはCBORマップとして検査し、認証署名の対象に含めます。PRFの計算結果など、個々の拡張の意味は検証しません。

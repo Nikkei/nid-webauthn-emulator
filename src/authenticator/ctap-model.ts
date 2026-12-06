@@ -1,4 +1,5 @@
 import EncodeUtils from "../libs/encode-utils";
+import { CoseKey } from "../webauthn/cose-key";
 
 export type AuthenticatorOptions = {
   rk: boolean;
@@ -115,7 +116,8 @@ export interface AuthenticatorCredentialManagementResponse {
   totalRPs?: number;
   user?: PublicKeyCredentialUserEntity;
   credentialID?: Uint8Array<ArrayBuffer>;
-  publicKey?: Uint8Array<ArrayBuffer>;
+  /** CTAP credential management response field 0x08 (COSE_Key). */
+  publicKey?: CoseKey;
   totalCredentials?: number;
   credProtect?: number;
   largeBlobKey?: Uint8Array<ArrayBuffer>;
@@ -372,21 +374,22 @@ export function packGetInfoResponse(response: AuthenticatorGetInfoResponse): CTA
 export function packCredentialManagementResponse(
   response: AuthenticatorCredentialManagementResponse,
 ): CTAPAuthenticatorResponse {
+  const fields = {
+    "1": response.existingResidentCredentialsCount,
+    "2": response.maxPossibleRemainingResidentCredentialsCount,
+    "3": response.rp,
+    "4": response.rpIDHash,
+    "5": response.totalRPs,
+    "6": response.user,
+    "7": response.credentialID,
+    8: response.publicKey && EncodeUtils.decodeCbor(response.publicKey.toBytes()),
+    "9": response.totalCredentials,
+    "10": response.credProtect,
+    "11": response.largeBlobKey,
+  };
   return {
     status: CTAP_STATUS_CODE.CTAP2_OK,
-    data: EncodeUtils.encodeCbor({
-      "1": response.existingResidentCredentialsCount,
-      "2": response.maxPossibleRemainingResidentCredentialsCount,
-      "3": response.rp,
-      "4": response.rpIDHash,
-      "5": response.totalRPs,
-      "6": response.user,
-      "7": response.credentialID,
-      "8": response.publicKey,
-      "9": response.totalCredentials,
-      "10": response.credProtect,
-      "11": response.largeBlobKey,
-    }),
+    data: EncodeUtils.encodeCbor(Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined))),
   };
 }
 
@@ -394,17 +397,31 @@ export function unpackCredentialManagementResponse(
   response: CTAPAuthenticatorResponse,
 ): AuthenticatorCredentialManagementResponse {
   try {
-    const data = EncodeUtils.decodeCbor(response.data as Uint8Array<ArrayBuffer>) as Record<number, unknown>;
-
+    const fields = EncodeUtils.decodeCbor<Map<number, unknown>>(response.data as Uint8Array<ArrayBuffer>, {
+      mapType: "map",
+    });
+    if (!(fields instanceof Map)) throw new TypeError("Expected a credential management response map");
+    let publicKey: CoseKey | undefined;
+    if (fields.has(0x08)) {
+      const key = fields.get(0x08);
+      if (!(key instanceof Map)) throw new TypeError("Expected a COSE_Key map for field 0x08");
+      // COSE key parameters used by the supported algorithms have integer labels.
+      publicKey = CoseKey.fromDecoded(Object.fromEntries([...key].filter(([label]) => typeof label === "number")));
+    }
+    const rp = fields.get(0x03);
+    const user = fields.get(0x06);
+    if (rp !== undefined && !(rp instanceof Map)) throw new TypeError("Expected an RP entity map");
+    if (user !== undefined && !(user instanceof Map)) throw new TypeError("Expected a user entity map");
+    const data = Object.fromEntries(fields);
     return {
       existingResidentCredentialsCount: data[0x01] as number | undefined,
       maxPossibleRemainingResidentCredentialsCount: data[0x02] as number | undefined,
-      rp: data[0x03] as PublicKeyCredentialRpEntity | undefined,
+      rp: rp ? (Object.fromEntries(rp) as PublicKeyCredentialRpEntity) : undefined,
       rpIDHash: data[0x04] ? EncodeUtils.bufferSourceToUint8Array(data[0x04] as BufferSource) : undefined,
       totalRPs: data[0x05] as number | undefined,
-      user: data[0x06] as PublicKeyCredentialUserEntity | undefined,
+      user: user ? (Object.fromEntries(user) as PublicKeyCredentialUserEntity) : undefined,
       credentialID: data[0x07] ? EncodeUtils.bufferSourceToUint8Array(data[0x07] as BufferSource) : undefined,
-      publicKey: data[0x08] ? EncodeUtils.bufferSourceToUint8Array(data[0x08] as BufferSource) : undefined,
+      publicKey,
       totalCredentials: data[0x09] as number | undefined,
       credProtect: data[0x0a] as number | undefined,
       largeBlobKey: data[0x0b] ? EncodeUtils.bufferSourceToUint8Array(data[0x0b] as BufferSource) : undefined,

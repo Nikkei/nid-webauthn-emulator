@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { describe, test } from "node:test";
 import {
   AuthenticatorEmulator,
+  PasskeysCredentialsMemoryRepository,
   type VerifiedCredential,
   verifyAuthentication,
   verifyRegistration,
@@ -524,6 +525,47 @@ describe("CBOR verification boundaries", () => {
 
 describe("WebAuthnTestServer state", () => {
   const user = { id: "user", username: "test" };
+
+  for (const [alg, digest, curve] of [
+    [-35, "sha384", "P-384"],
+    [-36, "sha512", "P-521"],
+    [-258, "sha384", undefined],
+    [-259, "sha512", undefined],
+  ] as const) {
+    test(`registers algorithm ${alg} and signs assertions with ${digest}`, async () => {
+      const server = new WebAuthnTestServer();
+      const repository = new PasskeysCredentialsMemoryRepository();
+      const emulator = new WebAuthnEmulator(new AuthenticatorEmulator({ credentialsRepository: repository }));
+      const options = await server.getRegistrationOptions(user);
+      options.pubKeyCredParams = [{ type: "public-key", alg }];
+      const registration = emulator.createJSON(server.origin, options);
+      assert.equal(registration.response.publicKeyAlgorithm, alg);
+      const key = createPublicKey({
+        key: Buffer.from(registration.response.publicKey as string, "base64url"),
+        format: "der",
+        type: "spki",
+      });
+      assert.equal(key.asymmetricKeyType, curve ? "ec" : "rsa");
+      assert.equal(key.export({ format: "jwk" }).crv, curve);
+      await server.getRegistrationVerification(user, registration);
+
+      const assertion = emulator.getJSON(server.origin, await server.getAuthenticationOptions());
+      const signedData = Buffer.concat([
+        Buffer.from(assertion.response.authenticatorData, "base64url"),
+        createHash("sha256").update(Buffer.from(assertion.response.clientDataJSON, "base64url")).digest(),
+      ]);
+      assert.ok(verify(digest, signedData, key, Buffer.from(assertion.response.signature, "base64url")));
+      const [stored] = repository.loadCredentials();
+      const wrongDigest = structuredClone(assertion);
+      wrongDigest.response.signature = sign("sha256", signedData, {
+        key: Buffer.from(stored.publicKeyCredentialSource.privateKey),
+        format: "der",
+        type: "pkcs8",
+      }).toString("base64url");
+      await assert.rejects(server.getAuthenticationVerification(wrongDigest), failure("INVALID_SIGNATURE"));
+      await server.getAuthenticationVerification(assertion);
+    });
+  }
 
   test("tracks credentials and advances the counter only after successful verification", async () => {
     const server = new WebAuthnTestServer();

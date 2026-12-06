@@ -1,8 +1,9 @@
 import { createHash, createPublicKey, type KeyObject, verify } from "node:crypto";
 import { decodeCbor, decodeCborWithRemainder } from "../libs/cbor";
+import { ecCurves, type SupportedAlgorithm, signatureDigests } from "./cose-key";
 import { DEFAULT_REGISTRATION_ALGORITHMS } from "./registration-algorithms";
 
-export type WebAuthnVerificationAlgorithm = -7 | -8 | -257;
+export type WebAuthnVerificationAlgorithm = SupportedAlgorithm;
 
 export type WebAuthnVerificationErrorCode =
   | "INVALID_OPTIONS"
@@ -46,7 +47,7 @@ export interface WebAuthnVerificationExpectations {
 
 export interface VerifyRegistrationOptions extends WebAuthnVerificationExpectations {
   response: RegistrationResponseJSON;
-  /** Algorithms offered in pubKeyCredParams. An empty list selects ES256 and RS256. Omitting the option also permits Ed25519. */
+  /** Algorithms offered in pubKeyCredParams. An empty list selects ES256 and RS256. Omitting the option permits all supported algorithms. */
   supportedAlgorithmIDs?: readonly number[];
 }
 
@@ -201,17 +202,24 @@ function readPublicKey(value: unknown): { algorithm: WebAuthnVerificationAlgorit
     const key = cborMap(value, "INVALID_PUBLIC_KEY");
     const algorithm = key.get(3);
     switch (algorithm) {
-      case -7: {
-        check(key.get(1) === 2, "INVALID_PUBLIC_KEY", "ES256 requires an EC2 key");
-        check(key.get(-1) === 1, "INVALID_PUBLIC_KEY", "ES256 requires P-256");
+      case -7:
+      case -35:
+      case -36: {
+        const curve = ecCurves[algorithm];
+        check(key.get(1) === 2, "INVALID_PUBLIC_KEY", "ECDSA requires an EC2 key");
+        check(key.get(-1) === curve.id, "INVALID_PUBLIC_KEY", `Expected ${curve.name}`);
         const x = bytes(key.get(-2), "INVALID_PUBLIC_KEY");
         const y = bytes(key.get(-3), "INVALID_PUBLIC_KEY");
-        check(x.length === 32 && y.length === 32, "INVALID_PUBLIC_KEY", "Invalid P-256 coordinate");
+        check(
+          x.length === curve.coordinateLength && y.length === curve.coordinateLength,
+          "INVALID_PUBLIC_KEY",
+          `Invalid ${curve.name} coordinate`,
+        );
         return {
           algorithm,
           publicKey: createPublicKey({
             format: "jwk",
-            key: { kty: "EC", crv: "P-256", x: x.toString("base64url"), y: y.toString("base64url") },
+            key: { kty: "EC", crv: curve.name, x: x.toString("base64url"), y: y.toString("base64url") },
           }),
         };
       }
@@ -228,8 +236,10 @@ function readPublicKey(value: unknown): { algorithm: WebAuthnVerificationAlgorit
           }),
         };
       }
-      case -257: {
-        check(key.get(1) === 3, "INVALID_PUBLIC_KEY", "RS256 requires an RSA key");
+      case -257:
+      case -258:
+      case -259: {
+        check(key.get(1) === 3, "INVALID_PUBLIC_KEY", "RSA signature algorithm requires an RSA key");
         const n = bytes(key.get(-1), "INVALID_PUBLIC_KEY");
         const e = bytes(key.get(-2), "INVALID_PUBLIC_KEY");
         check(
@@ -243,7 +253,7 @@ function readPublicKey(value: unknown): { algorithm: WebAuthnVerificationAlgorit
         check(
           modulus >= 1n << 2047n && modulus % 2n === 1n,
           "INVALID_PUBLIC_KEY",
-          "RS256 requires an odd modulus of at least 2048 bits",
+          "RSA signature algorithm requires an odd modulus of at least 2048 bits",
         );
         check(
           exponent >= 3n && exponent < modulus && exponent % 2n === 1n,
@@ -276,7 +286,7 @@ function readPublicKey(value: unknown): { algorithm: WebAuthnVerificationAlgorit
  */
 export function verifyRegistration(options: VerifyRegistrationOptions): RegistrationVerificationResult {
   validateExpectations(options);
-  const { supportedAlgorithmIDs = [-7, -8, -257] } = options;
+  const { supportedAlgorithmIDs = Object.keys(signatureDigests).map(Number) } = options;
   check(
     Array.isArray(supportedAlgorithmIDs) && supportedAlgorithmIDs.every(Number.isSafeInteger),
     "INVALID_OPTIONS",
@@ -371,10 +381,11 @@ export function verifyAuthentication(options: VerifyAuthenticationOptions): Auth
       "COUNTER_NOT_INCREASED",
       "Signature counter did not increase",
     );
-    // Verify the original bytes, including extension data; ES256 signatures use DER.
+    // Verify the original bytes, including extension data; ECDSA signatures use DER.
     const signature = base64url(response.response.signature);
+    const digest = signatureDigests[key.algorithm];
     const valid = checked("INVALID_SIGNATURE", "Invalid authentication signature", () =>
-      verify(key.algorithm === -8 ? null : "sha256", Buffer.concat([raw, clientDataHash]), key.publicKey, signature),
+      verify(digest, Buffer.concat([raw, clientDataHash]), key.publicKey, signature),
     );
     check(valid, "INVALID_SIGNATURE", "Invalid authentication signature");
     return { newCounter: counter, ...verificationFlags };

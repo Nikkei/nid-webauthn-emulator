@@ -4,7 +4,7 @@ import { AuthenticatorEmulator } from "../../src/authenticator/authenticator-emu
 import { CoseKey } from "../../src/webauthn/cose-key";
 import { RpId, unpackAuthenticatorData } from "../../src/webauthn/webauthn-model";
 
-for (const alg of [-7, -8, -257]) {
+for (const alg of [-7, -8, -257, -35, -36, -258, -259] as const) {
   describe(`CoseKey Test: ${alg}`, () => {
     const getKey = () => {
       const authenticator = new AuthenticatorEmulator();
@@ -22,7 +22,7 @@ for (const alg of [-7, -8, -257]) {
     test("Der format _ serialize and deserialize test", async () => {
       const testCoseKey = getKey();
       const serialized = testCoseKey.toDer();
-      const deserialized = CoseKey.fromDer(testCoseKey.toDer());
+      const deserialized = CoseKey.fromDer(serialized, testCoseKey.alg);
       const reSerialized = deserialized.toDer();
 
       assert.deepEqual(testCoseKey.alg, alg);
@@ -37,6 +37,7 @@ for (const alg of [-7, -8, -257]) {
       const reSerialized = CoseKey.fromJwk(deserialized).toJwk();
 
       assert.deepEqual(testCoseKey.alg, alg);
+      assert.equal(CoseKey.fromJwk(serialized).alg, alg);
       assert.deepEqual(serialized, deserialized);
       assert.deepEqual(serialized, reSerialized);
     });
@@ -44,12 +45,9 @@ for (const alg of [-7, -8, -257]) {
     test("KeyObject format _ serialize and deserialize test", async () => {
       const testCoseKey = getKey();
       const serialized = testCoseKey.toKeyObject();
-      const deserialized = CoseKey.fromKeyObject(testCoseKey.toKeyObject()).toKeyObject();
-      const reSerialized = CoseKey.fromKeyObject(deserialized).toKeyObject();
-
-      assert.deepEqual(testCoseKey.alg, alg);
-      assert.deepEqual(serialized, deserialized);
-      assert.deepEqual(serialized, reSerialized);
+      const deserialized = CoseKey.fromKeyObject(serialized, alg);
+      assert.equal(deserialized.alg, alg);
+      assert.ok(serialized.equals(deserialized.toKeyObject()));
     });
   });
 }

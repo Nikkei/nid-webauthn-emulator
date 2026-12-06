@@ -10,6 +10,7 @@ import {
   CTAP_STATUS_CODE,
   type CTAPAuthenticatorRequest,
   packCredentialManagementRequest,
+  unpackCredentialManagementResponse,
 } from "../../src/authenticator/ctap-model";
 import EncodeUtils from "../../src/libs/encode-utils";
 import { PasskeysCredentialsMemoryRepository } from "../../src/repository/credentials-memory-repository";
@@ -133,6 +134,39 @@ describe("Authenticator Credential Management Tests", () => {
   });
 
   describe("enumerateCredentialsGetNextCredential", () => {
+    test("returns the registered RS512 COSE key in field 0x08", () => {
+      const rpId = "enumeration.example";
+      const made = authenticator.authenticatorMakeCredential({
+        clientDataHash: new Uint8Array(32),
+        rp: { id: rpId, name: rpId },
+        user: user1,
+        pubKeyCredParams: [{ type: "public-key", alg: -259 }],
+      });
+      authenticator.command(
+        packCredentialManagementRequest({
+          subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.enumerateCredentialsBegin,
+          subCommandParams: { rpId },
+        }),
+      );
+      const raw = authenticator.command(
+        packCredentialManagementRequest({
+          subCommand: CREDENTIAL_MANAGEMENT_SUBCOMMAND.enumerateCredentialsGetNextCredential,
+        }),
+      );
+      assert.ok(raw.data);
+      const fields = EncodeUtils.decodeCbor<Map<number, unknown>>(raw.data, { mapType: "map" });
+      const key = fields.get(0x08);
+      assert.ok(key instanceof Map);
+      assert.equal(key.get(3), -259);
+      const row = unpackCredentialManagementResponse(raw);
+      assert.ok(row.publicKey);
+      assert.equal(row.publicKey.alg, -259);
+      assert.deepEqual(
+        row.publicKey.toBytes(),
+        unpackAuthenticatorData(made.authData).attestedCredentialData?.credentialPublicKey.toBytes(),
+      );
+    });
+
     test("should return credentials one by one", () => {
       // First, call enumerateCredentialsBegin
       const beginRequest = {

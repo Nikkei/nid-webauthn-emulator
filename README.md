@@ -46,7 +46,7 @@ These JSON specifications are defined as standard specification data in the foll
 The `WebAuthnEmulator` class emulates the following FIDO2/CTAP Authenticator by default:
 
 - Automatically performs User Verification (sets the `uv` flag)
-- Supports ES256, RS256, and EdDSA algorithms
+- Supports ES256, ES384, ES512, RS256, RS384, RS512, and EdDSA algorithms
 - Emulates a USB-connected CTAP2 device
 - AAGUID is `NID-AUTH-3141592`
 - Increments the Sign Counter by `1` during authentication
@@ -150,7 +150,7 @@ credential.backupState = authentication.backupState;
 The supported scope is:
 
 - Registration with `none` attestation and an empty attestation statement. Credential IDs must be between 1 and 1023 bytes.
-- ES256 (P-256 / DER signatures), EdDSA (Ed25519), and RS256 (RSA keys of at least 2048 bits). Pass the algorithms offered in `pubKeyCredParams` as `supportedAlgorithmIDs`; omission allows all three supported algorithms.
+- ES256 (P-256 / DER signatures), ES384 (P-384 / SHA-384 / DER signatures), ES512 (P-521 / SHA-512 / DER signatures), EdDSA (Ed25519), and RS256/RS384/RS512 (RSA keys of at least 2048 bits). Pass the algorithms offered in `pubKeyCredParams` as `supportedAlgorithmIDs`; omission allows all seven supported algorithms.
 - User presence is always required. `requireUserVerification` defaults to `true` on both functions; set it to `false` when UV is optional. This setting does not alter the signed data or skip signature verification.
 - Counters must increase unless both the saved and received values are zero. Backup eligibility must stay unchanged; backup state may change.
 - Authenticator extension data is checked as a CBOR map and included in authentication signature verification. Individual extension semantics, such as PRF output correctness, are outside this verifier's scope.
